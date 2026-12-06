@@ -23,33 +23,104 @@
     </div>
 
     <div class="st-chatu8-settings-section">
-        <!-- API 配置 -->
-        <h4>API 配置</h4>
-        <div class="st-chatu8-field-col">
-            <label for="ch-llm_api_url">API Base URL <span style="font-size: 12px; color: var(--st-chatu8-text-secondary); font-weight: normal;">(请自行添加 /v1 等版本后缀)</span></label>
-            <textarea id="ch-llm_api_url" class="st-chatu8-textarea" rows="2"
-                placeholder="例如: https://api.openai.com/v1"></textarea>
-        </div>
-        <div class="st-chatu8-field-col">
-            <label for="ch-llm_api_key">API Key</label>
-            <div style="position: relative;">
-                <textarea id="ch-llm_api_key" class="st-chatu8-textarea" rows="3" placeholder="请输入你的 API Key" style="-webkit-text-security: disc;"></textarea>
-                <button type="button" id="ch-llm_api_key_toggle" title="显示/隐藏 API Key" style="position: absolute; top: 0.4em; right: 0.4em; background: none; border: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0; font-size: 1em; line-height: 1;">
-                    <i class="fa-solid fa-eye"></i>
+        <!-- 渠道切换与标题 -->
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+            <h4 style="margin: 0;">API 配置</h4>
+            <div class="st-chatu8-channel-toggle-group" style="display: inline-flex; background: rgba(128, 128, 128, 0.12); padding: 3px; border-radius: 8px; gap: 4px;">
+                <button type="button" class="st-chatu8-btn active" id="ch-llm_channel_openai_btn" style="padding: 4px 14px; font-size: 13px; border-radius: 6px; cursor: pointer;">
+                    <i class="fa-solid fa-bolt"></i> OpenAI 渠道
+                </button>
+                <button type="button" class="st-chatu8-btn" id="ch-llm_channel_vertex_btn" style="padding: 4px 14px; font-size: 13px; border-radius: 6px; cursor: pointer; opacity: 0.7;">
+                    <i class="fa-brands fa-google"></i> Vertex 渠道
                 </button>
             </div>
         </div>
-        <div class="st-chatu8-field">
-            <label for="ch-llm_model_select">模型选择</label>
-            <div class="st-chatu8-profile-controls" style="flex-wrap: wrap; gap: 8px;">
-                <select id="ch-llm_model_select" class="st-chatu8-select" style="flex: 0 0 auto; min-width: 150px;"></select>
-                <input type="text" id="ch-llm_model_input" class="st-chatu8-text-input" 
-                    placeholder="选择或输入模型名称" 
-                    style="flex: 1; min-width: 200px;" />
-                <button class="st-chatu8-btn" id="ch-llm_fetch_models_button" title="获取模型列表">
-                    <i class="fa-solid fa-plug-circle-bolt"></i>
-                    连接并获取模型
-                </button>
+
+        <!-- OpenAI 专属配置容器 -->
+        <div id="ch-llm_openai_config_container">
+            <div class="st-chatu8-field-col">
+                <label for="ch-llm_api_url">API Base URL <span style="font-size: 12px; color: var(--st-chatu8-text-secondary); font-weight: normal;">(请自行添加 /v1 等版本后缀)</span></label>
+                <textarea id="ch-llm_api_url" class="st-chatu8-textarea" rows="2"
+                    placeholder="例如: https://api.openai.com/v1"></textarea>
+            </div>
+            <div class="st-chatu8-field-col">
+                <label for="ch-llm_api_key">API Key</label>
+                <div style="position: relative;">
+                    <textarea id="ch-llm_api_key" class="st-chatu8-textarea" rows="3" placeholder="请输入你的 API Key" style="-webkit-text-security: disc;"></textarea>
+                    <button type="button" id="ch-llm_api_key_toggle" title="显示/隐藏 API Key" style="position: absolute; top: 0.4em; right: 0.4em; background: none; border: none; cursor: pointer; color: inherit; opacity: 0.6; padding: 0; font-size: 1em; line-height: 1;">
+                        <i class="fa-solid fa-eye"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="st-chatu8-field">
+                <label for="ch-llm_model_select">模型选择</label>
+                <div class="st-chatu8-profile-controls" style="flex-wrap: wrap; gap: 8px;">
+                    <select id="ch-llm_model_select" class="st-chatu8-select" style="flex: 0 0 auto; min-width: 150px;"></select>
+                    <input type="text" id="ch-llm_model_input" class="st-chatu8-text-input" 
+                        placeholder="选择或输入模型名称" 
+                        style="flex: 1; min-width: 200px;" />
+                    <button class="st-chatu8-btn" id="ch-llm_fetch_models_button" title="获取模型列表">
+                        <i class="fa-solid fa-plug-circle-bolt"></i>
+                        连接并获取模型
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Vertex 专属配置容器 -->
+        <div id="ch-llm_vertex_config_container" style="display: none;">
+            <div class="st-chatu8-field-col">
+                <label>GCP 服务账号凭证 (Service Account JSON)</label>
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="file" id="ch-llm_vertex_file_input" accept=".json" style="display: none;" />
+                    <button type="button" class="st-chatu8-btn" id="ch-llm_vertex_import_btn">
+                        <i class="fa-solid fa-file-import"></i> 导入 JSON 凭据文件
+                    </button>
+                    <button type="button" class="st-chatu8-btn danger" id="ch-llm_vertex_clear_btn" style="display: none;">
+                        <i class="fa-solid fa-trash"></i> 清除凭据
+                    </button>
+                    <span id="ch-llm_vertex_status_text" style="font-size: 13px; color: var(--st-chatu8-text-secondary);">尚未导入凭据文件</span>
+                </div>
+                <div id="ch-llm_vertex_cred_info" style="margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: rgba(128,128,128,0.08); font-size: 12px; display: none;">
+                    <div><strong>项目 ID:</strong> <span id="ch-llm_vertex_project_id_text">-</span></div>
+                    <div style="margin-top: 4px;"><strong>客户端邮箱:</strong> <span id="ch-llm_vertex_client_email_text">-</span></div>
+                </div>
+            </div>
+            <div class="st-chatu8-field">
+                <label for="ch-llm_vertex_location_select">部署地区 (Location)</label>
+                <div class="st-chatu8-profile-controls" style="flex-wrap: wrap; gap: 8px;">
+                    <select id="ch-llm_vertex_location_select" class="st-chatu8-select" style="flex: 0 0 auto; min-width: 150px;">
+                        <option value="us-central1">us-central1 (爱荷华·推荐)</option>
+                        <option value="us-east4">us-east4 (北弗吉尼亚)</option>
+                        <option value="asia-east1">asia-east1 (台湾)</option>
+                        <option value="europe-west1">europe-west1 (比利时)</option>
+                        <option value="global">global (全球端点)</option>
+                        <option value="custom">自定义区域...</option>
+                    </select>
+                    <input type="text" id="ch-llm_vertex_location_input" class="st-chatu8-text-input" 
+                        placeholder="输入区域代码，例如 us-central1" 
+                        value="us-central1"
+                        style="flex: 1; min-width: 180px;" />
+                </div>
+            </div>
+            <div class="st-chatu8-field">
+                <label for="ch-llm_vertex_model_select">Vertex 模型选择</label>
+                <div class="st-chatu8-profile-controls" style="flex-wrap: wrap; gap: 8px;">
+                    <select id="ch-llm_vertex_model_select" class="st-chatu8-select" style="flex: 0 0 auto; min-width: 150px;">
+                        <option value="gemini-4-argon">gemini-4-argon</option>
+                        <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                        <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                        <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                        <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                        <option value="gemini-1.5-pro">gemini-1.5-pro</option>
+                        <option value="gemini-1.5-flash">gemini-1.5-flash</option>
+                        <option value="custom">自定义模型名称...</option>
+                    </select>
+                    <input type="text" id="ch-llm_vertex_model_input" class="st-chatu8-text-input" 
+                        placeholder="选择或输入 Vertex 模型名称" 
+                        value="gemini-2.5-flash"
+                        style="flex: 1; min-width: 200px;" />
+                </div>
             </div>
         </div>
         <div class="st-chatu8-field">
@@ -88,13 +159,19 @@
         </p>
     </div>
 
-    <div class="st-chatu8-settings-section">
-        <!-- OpenAI 模型参数 -->
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h4 style="margin: 0;">模型参数</h4>
-            <span style="font-size: 12px; color: var(--st-chatu8-text-secondary);">可单独开启/关闭每个参数（关闭后请求不携带该字段）</span>
+    <!-- OpenAI 模型参数 -->
+    <div class="st-chatu8-settings-section st-chatu8-collapsible-section is-collapsed" data-section-id="llm_model_parameters">
+        <div class="st-chatu8-section-header">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <h4 class="st-chatu8-section-title" style="margin: 0;"><i class="fa-solid fa-sliders"></i> 模型参数</h4>
+                <span style="font-size: 12px; color: var(--st-chatu8-text-secondary);">可单独开启/关闭每个参数（关闭后请求不携带该字段）</span>
+            </div>
+            <span class="st-chatu8-section-toggle">
+                <i class="fa-solid fa-chevron-down st-chatu8-section-toggle-icon"></i>
+            </span>
         </div>
-        <div class="st-chatu8-grid">
+        <div class="st-chatu8-section-body">
+            <div class="st-chatu8-grid">
             <div class="st-chatu8-field" id="ch-llm_temperature_field">
                 <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
                     <label for="ch-llm_enable_temperature" style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0;">
@@ -138,6 +215,7 @@
                 </div>
             </div>
         </div>
+    </div>
     </div>
 
     <!-- 自定义请求标头与附加参数 -->
@@ -355,20 +433,26 @@
         </div>
     </div>
 
-    <div class="st-chatu8-settings-section">
-        <!-- 上下文历史配置 -->
-        <h4>上下文历史</h4>
+    <!-- 上下文历史配置 -->
+    <div class="st-chatu8-settings-section st-chatu8-collapsible-section is-collapsed" data-section-id="llm_context_history">
+        <div class="st-chatu8-section-header">
+            <h4 class="st-chatu8-section-title"><i class="fa-solid fa-clock-rotate-left"></i> 上下文历史</h4>
+            <span class="st-chatu8-section-toggle">
+                <i class="fa-solid fa-chevron-down st-chatu8-section-toggle-icon"></i>
+            </span>
+        </div>
+        <div class="st-chatu8-section-body">
         <div class="st-chatu8-field">
             <label for="ch-llm_history_depth">发送历史层数</label>
             <div class="st-chatu8-range-container">
-                <input class="st-chatu8-range-slider" type="range" id="ch-llm_history_depth" min="0" max="20"
+                <input class="st-chatu8-range-slider" type="range" id="ch-llm_history_depth" min="0" max="5"
                     step="1" value="2">
                 <input class="st-chatu8-range-input" type="number" id="ch-llm_history_depth_value"
-                    data-for="ch-llm_history_depth" min="0" max="20" step="1" value="2">
+                    data-for="ch-llm_history_depth" min="0" max="5" step="1" value="2">
             </div>
         </div>
         <p style="font-size: 12px; color: var(--st-chatu8-text-secondary); margin-top: 8px;">
-            设置发送给 LLM 的历史对话层数。0 表示不发送历史。
+            设置发送给 LLM 的历史对话层数。0 表示不发送历史，最多可设置 5 层。
         </p>
         <div class="st-chatu8-field" style="margin-top: 16px;">
             <label for="ch-tagthink_echo">Tagthink回显</label>
@@ -402,6 +486,7 @@
         <p style="font-size: 12px; color: var(--st-chatu8-text-secondary); margin-top: 8px;">
             当 LLM 返回空响应、429 等网络错误或标签格式解析失败时，自动重试的次数（每次间隔 1.5~2 秒）。0 表示不重试。
         </p>
+        </div>
     </div>
 
     <div class="st-chatu8-settings-section">
@@ -547,12 +632,12 @@
                     <i class="fa-solid fa-robot"></i> 智绘姬助手
                 </div>
                 <p class="st-chatu8-request-card-desc">
-                    当智绘姬面板「预设角色」选择「自定义 (LLM预设)」时，将使用此处配置的上下文预设。
+                    在智绘姬面板开启「使用 LLM 界面 API 配置」时将使用此处配置的 API 预设（支持 Vertex 渠道）；选择「自定义 (LLM预设)」时将使用此处配置的上下文预设。
                 </p>
                 <div class="st-chatu8-request-card-selects">
                     <div class="st-chatu8-request-card-select-item">
-                        <label>API 配置</label>
-                        <span class="st-chatu8-request-card-hint" style="font-size: 12px; color: var(--st-chatu8-text-secondary); padding: 6px 0;">使用「智绘姬AI」设置面板的配置</span>
+                        <label for="ch-llm_ai_assistant_api_select">API 配置</label>
+                        <select id="ch-llm_ai_assistant_api_select" class="st-chatu8-select"></select>
                     </div>
                     <div class="st-chatu8-request-card-select-item">
                         <label for="ch-llm_ai_assistant_context_select">上下文预设</label>
