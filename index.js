@@ -114622,7 +114622,8 @@ function loadCompressModule() {
     if (window.__chatu8RetryUiBound) return;
     window.__chatu8RetryUiBound = true;
     var handler = function (ev) {
-      var t = ev.target;
+      var e = ev && (ev.originalEvent || ev);
+      var t = e && e.target;
       if (!t || !t.id || String(t.id).indexOf("ch-429-") !== 0) return;
       var patch = readUi();
       window.__chatu8RetrySet(patch);
@@ -114630,17 +114631,47 @@ function loadCompressModule() {
     };
     document.addEventListener("change", handler, true);
     document.addEventListener("input", handler, true);
+    // v1.2.2 修复「429 重发按钮关不掉」：设置面板里的开关不是原生 label/checkbox，
+    // 而是 jQuery 在 .st-chatu8-toggle 上委托点击、再 .prop() 改勾选 + .trigger("change")。
+    // jQuery 的 trigger 只派发给 jQuery 自己注册的监听，不会派发原生事件，
+    // 所以上面两个原生监听收不到那次 change → 勾选状态从来没写进配置，
+    // 面板一重绘（或用卡顿/重开设置）就被 syncUi 按旧配置弹回去，看起来就是「关不掉」。
+    // 这里补一个 jQuery 监听兜底（真机上一定有 jQuery，没有就静默跳过）。
+    try {
+      var jq = window.jQuery;
+      if (jq && typeof jq === "function" && jq.fn && typeof jq.fn.on === "function") {
+        jq(document).on("change", function (ev) { handler(ev); });
+      }
+    } catch (e) {
+    }
+    // 面板 HTML 每次打开标签页都会重新注入，注入后要按当前配置同步控件值；
+    // 但站点任意 DOM 变化都同步会把正在操作的控件覆盖回去（开关刚点掉就弹回、数字写一半被改回去），
+    // 所以只对「还没同步过的节点」同步一次（WeakSet 记账，节点被替换 = 新一轮注入，会再同步）。
+    var synced = null;
+    try { synced = new WeakSet(); } catch (e) { synced = null; }
+    var SYNC_IDS = ["ch-429-enabled", "ch-429-delay", "ch-429-max", "ch-429-backoff", "ch-429-retryafter", "ch-429-retry-section"];
+    var markSynced = function () {
+      if (!synced) return;
+      for (var i = 0; i < SYNC_IDS.length; i++) {
+        var n = uiGet(SYNC_IDS[i]);
+        if (n) { try { synced.add(n); } catch (e2) { } }
+      }
+    };
+    var needsSync = function () {
+      var d = uiGet("ch-429-delay");
+      if (!d) return false;
+      return !synced || !synced.has(d);
+    };
     try {
       var scheduled = false;
       var syncSoon = function () {
         scheduled = false;
-        if (uiGet("ch-429-delay")) syncUi();
+        if (!uiGet("ch-429-delay")) return;
+        syncUi();
+        markSynced();
       };
-      // 设置面板是这个插件点开标签页时才抓取注入的，所以必须监听 DOM 变化。
-      // 但回调里同步调用 syncUi() 会与 updateStatus() 的写入形成同步微任务死循环，
-      // 因此这里把同步合并成一次异步任务（每轮变更最多执行一次），双保险。
       var mo = new MutationObserver(function () {
-        if (scheduled) return;
+        if (scheduled || !needsSync()) return;
         scheduled = true;
         setTimeout(syncSoon, 0);
       });
@@ -114648,6 +114679,7 @@ function loadCompressModule() {
     } catch (e) {
     }
     syncUi();
+    markSynced();
   }
   install();
   try {

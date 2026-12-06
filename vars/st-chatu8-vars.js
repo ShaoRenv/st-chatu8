@@ -1073,7 +1073,7 @@ function __stFindVarBox(obj, depth, path) {
 }
 
 window.stChatu8Vars = {
-  version: "1.3.1",
+  version: "1.3.2",
 
   // 生图 LLM 输出：摘掉 <变量更新> 块并写入该楼层，返回摘干净后的提示词
   // id 不给 = 写当前楼层（正在处理的那一楼）
@@ -1142,20 +1142,24 @@ window.stChatu8Vars = {
     return r2;
   },
 
-  // 生图前：把提示词里的 $路径$ 用【写楼层】的变量求值（官方 $...$ 调用原样穿过）
-  // follow：写楼层 = 正在处理的这条消息（它的更新已经写进这一楼，所以这里读自己这一楼）
-  // latest：写楼层 = 最新层
+  // 生图前：把提示词里的 $路径$ 用【读楼层】的变量求值（官方 $...$ 调用原样穿过）
+  // follow：读楼层 = 上一楼（= 这条回复的 LLM 看到的那份状态，所以求值结果和 LLM 写出来的提示词一致）
+  // latest：读楼层 = 最新层
   render: function (text, id) {
     try {
       var s = __stSys();
-      var at = (id == null) ? __stWriteId() : id;
+      // v1.3.2：生图提示词跟「读楼层」走（follow = 上一楼 / latest = 最新层）。
+      // 之前用【写楼层】，等于把本条回复刚写进去的 <变量更新> 也算进来，
+      // 结果是提示词始终读最新层，和楼层选项写的「读上一楼 · 写当前楼层」不符。
+      var at = (id == null) ? __stReadId() : id;
       var root = __stTagsAt(at);
       var from = at;
-      // v1.3.1：变量是按楼层的累积快照，写楼层很可能没有本层的 <变量更新>（或生图被排队后楼层漂移），
+      // v1.3.1：变量是按楼层的累积快照，读楼层很可能没有本层的 <变量更新>（或生图被排队后楼层漂移），
       // 此时只读死楼层会拿到空表 → $路径$ 全部不展开，表现为"正文 tag 不用于生图、当前计数 0、
       // 只剩固定预设"。改成往前找最近一份非空快照，这正是"读上一楼"的同一语义。
+      // v1.3.2：只往前（更旧）找，不再从最新层往回找 —— 否则读楼层为空时又会绕回最新层。
       if (!root || !Object.keys(root).length) {
-        var hi = Math.max(at, __stLastId());
+        var hi = Math.max(at, 0);
         var scanned = 0;
         for (var k = hi; k >= 0 && scanned < 400; k--, scanned++) {
           if (k === at) continue;
@@ -1635,7 +1639,7 @@ function __stDbgReadAll(sys) {
 
 // ---- 对外调试接口：window.stChatu8VarsDebug（只有控制台函数，不往页面里塞任何悬浮窗）----
 window.stChatu8VarsDebug = {
-  version: "1.3.0",
+  version: "1.3.2",
   info: function () { return __stDbgInfo(); },
   floor: function (id) { return __stDbgFloor(__stDbgSys(), undefined); },
   // 楼层模式：setMode 转调主模块；readLatest / commitLatest 转调同名方法
