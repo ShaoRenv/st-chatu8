@@ -89408,6 +89408,12 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
     currentTaskId = null;
     throw new Error("\u8BF7\u586B\u5199 NovelAI API Key");
   }
+  // 生成前按 Token 路由提示词预设（默认开启，可在 NovelAI 设置里关闭）
+  try {
+    await chRouteBeforeGenerate();
+  } catch (routeError) {
+    console.warn("[st-chatu8] 生成前预设路由异常，继续使用当前预设：", routeError);
+  }
   let promptForGeneration = change && change.trim() !== "" ? change : link;
   const _nai_base_yushe_id = getRandomYusheId("yusheid_novelai");
   const _nai_trigger_res = resolvePromptTriggers(promptForGeneration, _nai_base_yushe_id, {
@@ -96009,6 +96015,8 @@ function st_chatu8_tishici_new(mode, settings3) {
       settings3.yushe[newName] = { fixedPrompt: "", fixedPrompt_end: "", negativePrompt: "" };
       settings3[yusheIdKey] = newName;
       saveSettingsDebounced44();
+      chRefreshBindingUi();
+      chRouteRender();
       window.loadSilterTavernChatu8Settings();
       toastr.success(`\u5DF2\u521B\u5EFA\u7A7A\u9884\u8BBE "${newName}"`);
     }
@@ -96032,6 +96040,7 @@ function st_chatu8_tishici_rename(mode, settings3) {
       delete settings3.yushe[currentName];
       settings3[yusheIdKey] = newName;
       saveSettingsDebounced44();
+      chRenamePresetInRouting(currentName, newName);
       window.loadSilterTavernChatu8Settings();
       toastr.success(`\u9884\u8BBE\u5DF2\u91CD\u547D\u540D\u4E3A "${newName}"`);
     }
@@ -96111,6 +96120,8 @@ function st_chatu8_tishici_delete(mode, settings3) {
       settings3[yusheIdKey] = "\u9ED8\u8BA4";
       saveSettingsDebounced44();
       window.loadSilterTavernChatu8Settings();
+      chRefreshBindingUi();
+      chRouteRender();
     }
   });
 }
@@ -96141,7 +96152,8 @@ async function st_chatu8_tishici_export_current(mode, settings3) {
   }
   const preset = settings3.yushe[selectedId];
   const dataToExport = {
-    presets: { [selectedId]: preset },
+    schemaVersion: 2,
+    presets: { [selectedId]: chNormalizeImportedPreset(preset) },
     images: {}
   };
   if (preset.previewImageId) {
@@ -96171,7 +96183,9 @@ async function st_chatu8_tishici_export_all(settings3) {
     return;
   }
   const dataToExport = {
+    schemaVersion: 2,
     presets: settings3.yushe,
+    novelaiPresetRouting: chRouteEnsureConfig(),
     images: {}
   };
   const imageIdsToExport = /* @__PURE__ */ new Set();
@@ -96251,11 +96265,14 @@ function st_chatu8_tishici_import(settings3) {
             if (!settings3.yushe.hasOwnProperty(key)) {
               newPresetsCount++;
             }
-            settings3.yushe[key] = presetsToImport[key];
+            settings3.yushe[key] = chNormalizeImportedPreset(presetsToImport[key]);
           }
         }
+        chImportRoutingConfig(importedData.novelaiPresetRouting);
         saveSettingsDebounced44();
         window.loadSilterTavernChatu8Settings();
+        chRefreshBindingUi();
+        chRouteRender();
         let message = `\u6210\u529F\u5BFC\u5165 ${Object.keys(presetsToImport).length} \u4E2A\u9884\u8BBE\uFF0C\u5176\u4E2D ${newPresetsCount} \u4E2A\u662F\u5168\u65B0\u7684\u3002`;
         if (importedImagesCount > 0) {
           message += `
@@ -99071,7 +99088,7 @@ function resetCurrentModelToOfficialDefault() {
 function updateNovelaiModelUIState(targetModel = null) {
   const settings3 = extension_settings79[extensionName] || {};
   const novelaiModeSelect = document.getElementById("novelaimode");
-  const selectedModel = targetModel || (novelaiModeSelect ? novelaiModeSelect.value : null) || settings3.novelaimode || "nai-diffusion-4-5-full";
+  const selectedModel = (typeof targetModel === "string" && targetModel) || (novelaiModeSelect ? novelaiModeSelect.value : null) || settings3.novelaimode || "nai-diffusion-4-5-full";
   if (!selectedModel) return;
   const isNai3 = selectedModel === "nai-diffusion-3";
   const isV52 = selectedModel.includes("nai-diffusion-5");
@@ -99100,7 +99117,7 @@ function updateNovelaiReferenceSectionsVisibility(targetModel = null) {
   const charRefSection = document.getElementById("nai-char-ref-section");
   const preciseCharRefSection = document.getElementById("nai-precise-char-ref-section");
   const vibeGroupSection = document.getElementById("nai-vibe-group-section");
-  const selectedModel = targetModel || (novelaiModeSelect ? novelaiModeSelect.value : null) || settings3.novelaimode;
+  const selectedModel = (typeof targetModel === "string" && targetModel) || (novelaiModeSelect ? novelaiModeSelect.value : null) || settings3.novelaimode;
   if (!selectedModel) return;
   if (vibeSection) {
     vibeSection.style.display = selectedModel === "nai-diffusion-3" ? "block" : "none";
@@ -99259,7 +99276,7 @@ function updateNovelaiOtherSiteVisibility() {
 }
 function updateNovelaiScheduleVisibility(targetModel = null) {
   const novelaiModeSelect = document.getElementById("novelaimode");
-  const selectedModel = targetModel || (novelaiModeSelect ? novelaiModeSelect.value : "");
+  const selectedModel = (typeof targetModel === "string" && targetModel) || (novelaiModeSelect ? novelaiModeSelect.value : "");
   const isV52 = selectedModel.includes("nai-diffusion-5");
   const sampler = document.getElementById("novelai_sampler");
   const scheduleField = document.querySelector("#Schedule")?.closest(".st-chatu8-field");
@@ -99410,7 +99427,7 @@ function initNovelaiUI(settingsModal) {
       }
     });
   });
-  settingsModal.find("#novelai_sampler").on("change", updateNovelaiScheduleVisibility);
+  settingsModal.find("#novelai_sampler").on("change", () => updateNovelaiScheduleVisibility());
   settingsModal.find("#novelaimode").on("change", () => updateNovelaiModelSchedule(false));
   settingsModal.find("#client").on("change", function() {
     const clientVal = $(this).val();
@@ -99489,6 +99506,1024 @@ function initNovelaiUI(settingsModal) {
   updateNovelaiModelSchedule(true);
   updateNovelaiOtherSiteVisibility();
   updateNovelaiModelUIState();
+}
+
+// ==================== 提示词预设模型参数绑定 + 按 Token 路由预设 ====================
+// 功能1：把一个 NovelAI 模型参数快照绑定到提示词预设；用户切换预设时自动应用
+// 功能2：按当前上下文 token 数自动路由到不同提示词预设（默认开启，可在路由区关闭）
+var CH_ROUTE_MAX_RULES = 20;
+var _chBindingBusy = false;
+var _chBindingUiBound = false;
+var _chRouteEventsBound = false;
+var _chRoutePreviewTimer = null;
+var _chRouteEditingId = null;
+var _chRouteTokenCacheKey = "";
+var _chRouteTokenCacheValue = -1;
+var _chRouteLastTokens = -1;
+var _chRouteDirtySkipSig = "";
+
+function chToast(level, message) {
+  try {
+    if (typeof toastr !== "undefined" && toastr && typeof toastr[level] === "function") toastr[level](message);
+  } catch (err) {
+    console.warn("[st-chatu8] toastr 调用失败:", err);
+  }
+}
+
+function chSettings() {
+  if (!extension_settings[extensionName] || typeof extension_settings[extensionName] !== "object") {
+    extension_settings[extensionName] = {};
+  }
+  return extension_settings[extensionName];
+}
+
+function chEnsureYushe() {
+  var s = chSettings();
+  if (!s.yushe || typeof s.yushe !== "object") s.yushe = {};
+  return s.yushe;
+}
+
+function chPresetExists(name) {
+  if (!name) return false;
+  var y = chEnsureYushe();
+  return Object.prototype.hasOwnProperty.call(y, name);
+}
+
+function chPresetNames() {
+  return Object.keys(chEnsureYushe());
+}
+
+function chCurrentPresetName() {
+  var s = chSettings();
+  var name = s.yusheid_novelai;
+  if (name && chPresetExists(name)) return name;
+  var names = chPresetNames();
+  return names.length ? names[0] : "\u9ED8\u8BA4";
+}
+
+function chModelLabel(modelValue) {
+  var sel = document.getElementById("novelaimode");
+  var value = String(modelValue == null ? "" : modelValue);
+  if (!sel) return value;
+  var opts = Array.prototype.slice.call(sel.options || []);
+  for (var i = 0; i < opts.length; i++) {
+    if (opts[i].value === value) return String(opts[i].textContent || "").trim() || value;
+  }
+  return value;
+}
+
+function chSaveSettings() {
+  try { saveSettingsDebounced44(); } catch (err) { console.warn("[st-chatu8] 保存设置失败:", err); }
+}
+
+// ---------- 功能1：模型参数绑定 ----------
+function chGetBinding(presetName) {
+  var y = chEnsureYushe();
+  var preset = y[presetName];
+  var mp = preset && preset.modelParams;
+  if (!mp || mp.mode !== "novelai" || !mp.params || typeof mp.params !== "object") return null;
+  return mp;
+}
+
+function chReadParamFromDom(key) {
+  var el = document.getElementById(key);
+  if (!el) return void 0;
+  if (el.type === "checkbox") return !!el.checked;
+  if (el.type === "number" || el.type === "range") return el.value === "" ? "" : Number(el.value);
+  return el.value;
+}
+
+function chReadCurrentParams() {
+  var sel = document.getElementById("novelaimode");
+  var model = sel ? String(sel.value || "") : String(chSettings().novelaimode || "");
+  var base = {};
+  if (model && typeof getEffectiveModelConfig === "function") {
+    try { base = getEffectiveModelConfig(model) || {}; } catch (err) { base = {}; }
+  }
+  var params = {};
+  (NOVELAI_MODEL_PARAM_KEYS || []).forEach(function (key) {
+    var domValue = chReadParamFromDom(key);
+    if (domValue !== void 0) params[key] = domValue;
+    else if (Object.prototype.hasOwnProperty.call(base, key)) params[key] = base[key];
+  });
+  return { model: model, params: params };
+}
+
+function chApplyBinding(snapshot, presetName) {
+  if (_chBindingBusy) return false;
+  if (!snapshot || snapshot.mode !== "novelai" || !snapshot.params) return false;
+  _chBindingBusy = true;
+  try {
+    var sel = document.getElementById("novelaimode");
+    var wantedModel = String(snapshot.model || "");
+    // 顺序不能反：先切模型（会载入该模型旧配置），再写入快照值
+    if (sel && wantedModel && sel.value !== wantedModel) {
+      sel.value = wantedModel;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    var targetModel = wantedModel || (sel ? String(sel.value || "") : "") || String(chSettings().novelaimode || "");
+    if (!targetModel) return false;
+    var s = chSettings();
+    if (!s.novelai_model_configs || typeof s.novelai_model_configs !== "object") s.novelai_model_configs = {};
+    var base = {};
+    if (typeof getEffectiveModelConfig === "function") {
+      try { base = getEffectiveModelConfig(targetModel) || {}; } catch (err) { base = {}; }
+    }
+    var merged = Object.assign({}, base, snapshot.params);
+    s.novelai_model_configs[targetModel] = merged;
+    Object.keys(merged).forEach(function (key) { s[key] = merged[key]; });
+    if (typeof refreshNovelaiUIFromSettings === "function") refreshNovelaiUIFromSettings(targetModel);
+    if (typeof saveModelConfigFromUI === "function") saveModelConfigFromUI(targetModel);
+    var fp = document.getElementById("fixedPrompt_novelai");
+    if (fp) fp.dispatchEvent(new Event("input", { bubbles: true }));
+    chSaveSettings();
+    return true;
+  } catch (err) {
+    console.error("[st-chatu8] 应用模型参数绑定失败:", err);
+    return false;
+  } finally {
+    _chBindingBusy = false;
+  }
+}
+
+async function chCaptureBinding() {
+  var presetName = chCurrentPresetName();
+  var y = chEnsureYushe();
+  if (!y[presetName]) { chToast("warning", "当前没有可绑定的提示词预设"); return; }
+  var existing = chGetBinding(presetName);
+  if (existing) {
+    var ok = await stylishConfirm("\u9884\u8BBE\u300C" + presetName + "\u300D\u5DF2\u7ED1\u5B9A\u6A21\u578B\u53C2\u6570\uFF0C\u91CD\u65B0\u8BFB\u53D6\u4F1A\u8986\u76D6\u539F\u7ED1\u5B9A\u3002\u7EE7\u7EED\u5417\uFF1F");
+    if (!ok) return;
+  }
+  var current = chReadCurrentParams();
+  if (!current.model) { chToast("warning", "\u6CA1\u6709\u8BFB\u5230\u5F53\u524D\u6A21\u578B\uFF0C\u65E0\u6CD5\u7ED1\u5B9A"); return; }
+  y[presetName].modelParams = {
+    mode: "novelai",
+    model: current.model,
+    params: current.params,
+    capturedAt: Date.now()
+  };
+  chSaveSettings();
+  chRefreshBindingUi();
+  chToast("success", "\u5DF2\u5C06\u5F53\u524D\u6A21\u578B\u53C2\u6570\u7ED1\u5B9A\u5230\u9884\u8BBE\u300C" + presetName + "\u300D");
+}
+
+async function chClearBinding() {
+  var presetName = chCurrentPresetName();
+  var existing = chGetBinding(presetName);
+  if (!existing) { chToast("info", "\u5F53\u524D\u9884\u8BBE\u6CA1\u6709\u7ED1\u5B9A\u6A21\u578B\u53C2\u6570"); return; }
+  var ok = await stylishConfirm("\u89E3\u9664\u9884\u8BBE\u300C" + presetName + "\u300D\u7684\u6A21\u578B\u53C2\u6570\u7ED1\u5B9A\uFF1F\u9875\u9762\u4E0A\u7684\u53C2\u6570\u4E0D\u4F1A\u53D8\u5316\u3002");
+  if (!ok) return;
+  var y = chEnsureYushe();
+  if (y[presetName]) delete y[presetName].modelParams;
+  chSaveSettings();
+  chRefreshBindingUi();
+  chToast("success", "\u5DF2\u89E3\u9664\u7ED1\u5B9A");
+}
+
+async function chApplyBindingToCurrent() {
+  var presetName = chCurrentPresetName();
+  var binding = chGetBinding(presetName);
+  if (!binding) { chToast("warning", "\u5F53\u524D\u9884\u8BBE\u6CA1\u6709\u7ED1\u5B9A\u6A21\u578B\u53C2\u6570"); return; }
+  var ok = chApplyBinding(binding, presetName);
+  chRefreshBindingUi();
+  if (ok) chToast("success", "\u5DF2\u5C06\u9884\u8BBE\u300C" + presetName + "\u300D\u7684\u7ED1\u5B9A\u53C2\u6570\u5E94\u7528\u5230\u5F53\u524D");
+  else chToast("error", "\u5E94\u7528\u7ED1\u5B9A\u53C2\u6570\u5931\u8D25");
+}
+
+function chChip(label, value) {
+  var chip = document.createElement("span");
+  chip.className = "ch-chip";
+  var k = document.createElement("span");
+  k.className = "ch-chip-k";
+  k.textContent = label;
+  var v = document.createElement("span");
+  v.className = "ch-chip-v";
+  v.textContent = String(value == null || value === "" ? "\u2014" : value);
+  chip.appendChild(k);
+  chip.appendChild(v);
+  return chip;
+}
+
+function chRefreshBindingUi() {
+  var presetName = chCurrentPresetName();
+  var binding = chGetBinding(presetName);
+  var card = document.getElementById("ch_binding_card");
+  if (card) card.classList.toggle("is-bound", !!binding);
+  var badge = document.getElementById("ch_binding_badge");
+  if (badge) {
+    badge.classList.toggle("is-on", !!binding);
+    badge.classList.toggle("is-off", !binding);
+  }
+  var badgeText = document.getElementById("ch_binding_badge_text");
+  if (badgeText) badgeText.textContent = binding ? "\u5DF2\u7ED1\u5B9A" : "\u672A\u7ED1\u5B9A";
+  var nameEl = document.getElementById("ch_binding_preset_name");
+  if (nameEl) nameEl.textContent = presetName;
+  var summary = document.getElementById("ch_binding_summary");
+  if (summary) {
+    summary.textContent = "";
+    if (binding) {
+      var p = binding.params || {};
+      summary.appendChild(chChip("\u6A21\u578B", chModelLabel(binding.model)));
+      summary.appendChild(chChip("\u91C7\u6837", p.novelai_sampler));
+      summary.appendChild(chChip("\u566A\u70B9\u8868", p.Schedule));
+      summary.appendChild(chChip("\u5F15\u5BFC", p.nai3Scale));
+      summary.appendChild(chChip("\u5C3A\u5BF8", (p.novelai_width || "?") + "\u00D7" + (p.novelai_height || "?")));
+    } else {
+      var none = document.createElement("span");
+      none.className = "ch-binding-empty-text";
+      none.textContent = "\u5C1A\u672A\u7ED1\u5B9A\uFF0C\u5F53\u524D\u4F7F\u7528 NovelAI \u53C2\u6570\u9875\u91CC\u6B63\u5728\u751F\u6548\u7684\u503C";
+      summary.appendChild(none);
+    }
+  }
+  var applyBtn = document.getElementById("ch_binding_apply");
+  if (applyBtn) applyBtn.disabled = !binding;
+  var clearBtn = document.getElementById("ch_binding_clear");
+  if (clearBtn) clearBtn.disabled = !binding;
+  var boxApply = document.getElementById("st_chatu8_binding_apply");
+  if (boxApply) boxApply.disabled = !binding;
+  var boxClear = document.getElementById("st_chatu8_binding_clear");
+  if (boxClear) boxClear.disabled = !binding;
+  var note = document.getElementById("ch_binding_page_note");
+  var noteText = document.getElementById("ch_binding_page_note_text");
+  if (note) note.style.display = binding ? "" : "none";
+  if (noteText && binding) {
+    noteText.textContent = "";
+    noteText.appendChild(document.createTextNode("\u4EE5\u4E0B\u53C2\u6570\u6765\u81EA\u63D0\u793A\u8BCD\u9884\u8BBE\u300C"));
+    var strong = document.createElement("strong");
+    strong.textContent = presetName;
+    noteText.appendChild(strong);
+    noteText.appendChild(document.createTextNode("\u300D\u7684\u7ED1\u5B9A\uFF1B\u5207\u6362\u9884\u8BBE\u65F6\u4F1A\u81EA\u52A8\u5237\u65B0\u4E3A\u5BF9\u5E94\u503C\u3002"));
+  }
+}
+
+// ---------- 功能2：按 Token 路由预设 ----------
+function chRouteEnsureConfig() {
+  var s = chSettings();
+  var cfg = s.novelaiPresetRouting;
+  if (!cfg || typeof cfg !== "object") {
+    cfg = { enabled: true, defaultPreset: "", rules: [] };
+    s.novelaiPresetRouting = cfg;
+  }
+  if (typeof cfg.enabled !== "boolean") cfg.enabled = true;
+  if (!Array.isArray(cfg.rules)) cfg.rules = [];
+  if (typeof cfg.defaultPreset !== "string") cfg.defaultPreset = "";
+  return cfg;
+}
+
+function chRouteNewId() {
+  try {
+    if (typeof crypto !== "undefined" && crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch (err) {}
+  return "r_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+}
+
+function chRouteValidRules(cfg, presetNames) {
+  var names = presetNames || chPresetNames();
+  var out = [];
+  (cfg && Array.isArray(cfg.rules) ? cfg.rules : []).forEach(function (rule) {
+    if (!rule || typeof rule !== "object") return;
+    if (!rule.preset || names.indexOf(rule.preset) < 0) return;
+    var n = Number(rule.minTokens);
+    if (!isFinite(n) || n < 0) return;
+    out.push(rule);
+  });
+  return out;
+}
+
+function chRouteSortedRules(rules) {
+  return (rules || []).map(function (rule, idx) { return { rule: rule, idx: idx }; })
+    .sort(function (a, b) {
+      var d = (Number(b.rule.minTokens) || 0) - (Number(a.rule.minTokens) || 0);
+      return d !== 0 ? d : a.idx - b.idx;
+    })
+    .map(function (item) { return item.rule; });
+}
+
+// 返回 { preset: 命中/默认预设名 或 null(保持当前), rule: 命中的规则 或 null, validCount, invalidCount }
+function chRouteDecide(tokenCount, cfg) {
+  var conf = cfg || chRouteEnsureConfig();
+  var names = chPresetNames();
+  var rules = conf.rules || [];
+  var valid = chRouteValidRules(conf, names);
+  var result = { preset: null, rule: null, validCount: valid.length, invalidCount: rules.length - valid.length };
+  var sorted = chRouteSortedRules(valid);
+  if (typeof tokenCount === "number" && tokenCount >= 0) {
+    for (var i = 0; i < sorted.length; i++) {
+      if (tokenCount >= Number(sorted[i].minTokens)) {
+        result.preset = sorted[i].preset;
+        result.rule = sorted[i];
+        return result;
+      }
+    }
+  }
+  if (conf.defaultPreset && names.indexOf(conf.defaultPreset) >= 0) {
+    result.preset = conf.defaultPreset;
+    return result;
+  }
+  if (!conf.defaultPreset) {
+    // 没设默认预设时，未命中规则就保持当前预设不动
+    return result;
+  }
+  if (names.indexOf("默认") >= 0) result.preset = "默认";
+  else if (names.length) result.preset = names[0];
+  return result;
+}
+
+function chRouteChatSignature() {
+  var ctx = {};
+  try { ctx = getContext() || {}; } catch (err) { ctx = {}; }
+  var chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+  var last = chat.length ? chat[chat.length - 1] : null;
+  var lastKey = last ? String(last.send_date || last.mes || "").slice(0, 64) : "";
+  var chatKey = String(ctx.chatId || (ctx.chatMetadata && ctx.chatMetadata.chat_file_name) || "");
+  var charKey = ctx.characterId != null && ctx.characterId !== "" ? String(ctx.characterId) : String(ctx.groupId || "");
+  return chatKey + "|" + charKey + "|" + chat.length + "|" + lastKey;
+}
+
+function chRouteBuildMessages() {
+  var ctx = {};
+  try { ctx = getContext() || {}; } catch (err) { ctx = {}; }
+  var messages = [];
+  var cardText = "";
+  try {
+    if (typeof ctx.getCharacterCardFields === "function") {
+      var fields = ctx.getCharacterCardFields() || {};
+      cardText = ["description", "personality", "scenario", "system_prompt", "post_history_instructions", "mesExamples"]
+        .map(function (key) { return fields[key] ? String(fields[key]) : ""; })
+        .filter(function (text) { return !!text; })
+        .join("\n");
+    }
+  } catch (err) { cardText = ""; }
+  if (!cardText && Array.isArray(ctx.characters) && ctx.characters[ctx.characterId]) {
+    var ch = ctx.characters[ctx.characterId];
+    cardText = [ch.description, ch.personality, ch.scenario].filter(Boolean).join("\n");
+  }
+  if (cardText) messages.push({ role: "system", content: cardText });
+  var chat = Array.isArray(ctx.chat) ? ctx.chat : [];
+  chat.forEach(function (message) {
+    if (!message || typeof message.mes !== "string" || !message.mes) return;
+    messages.push({ role: message.is_user ? "user" : "assistant", content: message.mes });
+  });
+  return messages;
+}
+
+function chRouteResolveTokenModel() {
+  try {
+    var ctx = getContext() || {};
+    var oai = ctx.chatCompletionSettings;
+    if (oai) {
+      var model = oai.openai_model || oai.custom_model || "";
+      if (model && String(model) !== "custom") return String(model);
+      if (oai.custom_model && String(oai.custom_model).trim()) return String(oai.custom_model).trim();
+    }
+  } catch (err) {}
+  return "gemini-2.5-pro";
+}
+
+async function chRouteCountTokens(force) {
+  var signature = chRouteChatSignature();
+  if (!force && _chRouteTokenCacheKey === signature && _chRouteTokenCacheValue >= 0) return _chRouteTokenCacheValue;
+  var messages = chRouteBuildMessages();
+  var count = -1;
+  if (!messages.length) {
+    count = 0;
+  } else {
+    try {
+      count = await countTokens(messages, chRouteResolveTokenModel());
+    } catch (err) {
+      console.warn("[st-chatu8] 统计上下文 token 失败:", err);
+      count = -1;
+    }
+    if (typeof count !== "number" || !isFinite(count)) count = -1;
+  }
+  _chRouteTokenCacheKey = signature;
+  _chRouteTokenCacheValue = count;
+  _chRouteLastTokens = count;
+  return count;
+}
+
+function chSwitchPresetTo(presetName) {
+  var y = chEnsureYushe();
+  if (!chPresetExists(presetName)) return false;
+  var s = chSettings();
+  s.yusheid_novelai = presetName;
+  var preset = y[presetName] || {};
+  var mapping = {
+    fixedPrompt_novelai: preset.fixedPrompt,
+    fixedPrompt_end_novelai: preset.fixedPrompt_end,
+    negativePrompt_novelai: preset.negativePrompt
+  };
+  Object.keys(mapping).forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.value = mapping[id] == null ? "" : String(mapping[id]);
+    var col = el.closest ? el.closest(".st-chatu8-field-col") : null;
+    var warning = col ? col.querySelector(".st-chatu8-unsaved-warning") : null;
+    if (warning) warning.style.display = "none";
+  });
+  var select = document.getElementById("yusheid_novelai");
+  if (select) select.value = presetName;
+  var fixedPrompt = document.getElementById("fixedPrompt_novelai");
+  if (fixedPrompt) fixedPrompt.dispatchEvent(new Event("input", { bubbles: true }));
+  chSaveSettings();
+  chRefreshBindingUi();
+  return true;
+}
+
+function chPromptDirty(presetName) {
+  var y = chEnsureYushe();
+  var preset = y[presetName] || {};
+  var pairs = [
+    ["fixedPrompt_novelai", preset.fixedPrompt],
+    ["fixedPrompt_end_novelai", preset.fixedPrompt_end],
+    ["negativePrompt_novelai", preset.negativePrompt]
+  ];
+  for (var i = 0; i < pairs.length; i++) {
+    var el = document.getElementById(pairs[i][0]);
+    if (!el) continue;
+    if (String(el.value || "") !== String(pairs[i][1] || "")) return true;
+  }
+  return false;
+}
+
+function chDirtySignature(presetName) {
+  var parts = [presetName];
+  ["fixedPrompt_novelai", "fixedPrompt_end_novelai", "negativePrompt_novelai"].forEach(function (id) {
+    var el = document.getElementById(id);
+    parts.push(el ? String(el.value || "").length + ":" + String(el.value || "").slice(0, 32) : "");
+  });
+  return parts.join("|");
+}
+
+async function chRouteBeforeGenerate() {
+  var current = chCurrentPresetName();
+  try {
+    var cfg = chRouteEnsureConfig();
+    if (!cfg.enabled) return { changed: false, preset: current, reason: "disabled" };
+    var hasRules = chRouteValidRules(cfg).length > 0;
+    var hasDefault = !!(cfg.defaultPreset && chPresetExists(cfg.defaultPreset));
+    if (!hasRules && !hasDefault) return { changed: false, preset: current, reason: "empty" };
+    var tokens = await chRouteCountTokens(true);
+    var decision = chRouteDecide(tokens, cfg);
+    if (!decision.preset || decision.preset === current) {
+      return { changed: false, preset: current, reason: "same", tokens: tokens };
+    }
+    if (chPromptDirty(current)) {
+      var signature = chDirtySignature(current);
+      if (signature === _chRouteDirtySkipSig) {
+        return { changed: false, preset: current, reason: "dirty-suppressed", tokens: tokens };
+      }
+      var confirmed = await stylishConfirm("\u68C0\u6D4B\u5230\u300C" + current + "\u300D\u6709\u672A\u4FDD\u5B58\u7684\u63D0\u793A\u8BCD\u4FEE\u6539\u3002\n\u6309 Token \u8DEF\u7531\u60F3\u5207\u6362\u5230\u300C" + decision.preset + "\u300D\uFF0C\u7EE7\u7EED\u4F1A\u653E\u5F03\u8FD9\u4E9B\u4FEE\u6539\u3002\n\u662F\u5426\u7EE7\u7EED\uFF1F");
+      if (!confirmed) {
+        _chRouteDirtySkipSig = signature;
+        chToast("info", "\u672C\u6B21\u751F\u6210\u672A\u5207\u6362\u9884\u8BBE");
+        return { changed: false, preset: current, reason: "dirty-cancelled", tokens: tokens };
+      }
+      _chRouteDirtySkipSig = "";
+    }
+    var switched = chSwitchPresetTo(decision.preset);
+    if (!switched) return { changed: false, preset: current, reason: "switch-failed", tokens: tokens };
+    var binding = chGetBinding(decision.preset);
+    var applied = false;
+    if (binding) applied = chApplyBinding(binding, decision.preset);
+    console.log("[st-chatu8] \u9884\u8BBE\u8DEF\u7531\uFF1A\u4E0A\u4E0B\u6587 " + tokens + " token \u2192 \u9884\u8BBE\u300C" + decision.preset + "\u300D" + (applied ? "\uFF08\u5DF2\u5E94\u7528\u7ED1\u5B9A\u53C2\u6570\uFF09" : ""));
+    if (decision.rule) chToast("info", "\u5DF2\u6309 Token \u8DEF\u7531\u5207\u6362\u5230\u9884\u8BBE\u300C" + decision.preset + "\u300D");
+    chRefreshBindingUi();
+    chRouteRender();
+    return { changed: true, preset: decision.preset, tokens: tokens, applied: applied };
+  } catch (err) {
+    console.warn("[st-chatu8] \u751F\u6210\u524D\u9884\u8BBE\u8DEF\u7531\u5931\u8D25\uFF0C\u5DF2\u56DE\u9000\u5F53\u524D\u9884\u8BBE\uFF1A", err);
+    return { changed: false, preset: current, reason: "error" };
+  }
+}
+
+// ---------- 功能2：界面渲染 ----------
+function chIcon(className) {
+  var icon = document.createElement("i");
+  icon.className = className;
+  return icon;
+}
+
+function chIconButton(iconClass, act, disabled, title) {
+  var button = document.createElement("button");
+  button.type = "button";
+  button.className = "st-chatu8-icon-btn";
+  button.setAttribute("data-act", act);
+  if (title) button.title = title;
+  button.disabled = !!disabled;
+  button.appendChild(chIcon(iconClass));
+  return button;
+}
+
+function chRouteRuleRow(rule, idx, names, sorted) {
+  var minTokens = Number(rule && rule.minTokens);
+  var valid = !!rule && !!rule.preset && names.indexOf(rule.preset) >= 0 && isFinite(minTokens) && minTokens >= 0;
+  var row = document.createElement("div");
+  row.className = "ch-route-rule" + (valid ? "" : " is-invalid");
+  if (rule && rule.id) row.setAttribute("data-rule-id", rule.id);
+
+  var order = document.createElement("span");
+  order.className = "ch-route-order";
+  order.textContent = String(idx + 1);
+  row.appendChild(order);
+
+  var threshold = document.createElement("div");
+  threshold.className = "ch-route-threshold";
+  threshold.appendChild(document.createTextNode("\u4E0A\u4E0B\u6587 \u2265 "));
+  var strong = document.createElement("strong");
+  strong.textContent = isFinite(minTokens) ? minTokens.toLocaleString("zh-CN") : "?";
+  threshold.appendChild(strong);
+  threshold.appendChild(document.createTextNode(" token"));
+  row.appendChild(threshold);
+
+  row.appendChild(chIcon("fa-solid fa-arrow-right-long ch-route-arrow"));
+
+  var target = document.createElement("div");
+  target.className = "ch-route-target";
+  var presetSpan = document.createElement("span");
+  presetSpan.className = "ch-route-preset";
+  presetSpan.textContent = (rule && rule.preset) || "\u2014";
+  target.appendChild(presetSpan);
+  if (valid) {
+    var binding = chGetBinding(rule.preset);
+    var modelSpan = document.createElement("span");
+    modelSpan.className = "ch-route-model" + (binding ? "" : " is-unbound");
+    modelSpan.appendChild(chIcon("fa-solid fa-microchip"));
+    modelSpan.appendChild(document.createTextNode(" " + (binding ? chModelLabel(binding.model) : "\u672A\u7ED1\u5B9A \u00B7 \u6CBF\u7528\u5F53\u524D\u53C2\u6570")));
+    target.appendChild(modelSpan);
+  } else {
+    var warn = document.createElement("span");
+    warn.className = "ch-route-warn";
+    warn.appendChild(chIcon("fa-solid fa-triangle-exclamation"));
+    warn.appendChild(document.createTextNode(" \u9884\u8BBE\u5DF2\u5220\u9664 \u00B7 \u547D\u4E2D\u65F6\u8DF3\u8FC7"));
+    target.appendChild(warn);
+  }
+  row.appendChild(target);
+
+  var actions = document.createElement("div");
+  actions.className = "ch-route-actions";
+  var prev = idx > 0 ? sorted[idx - 1] : null;
+  var next = idx < sorted.length - 1 ? sorted[idx + 1] : null;
+  var upDisabled = !prev || Number(prev.minTokens) !== minTokens;
+  var downDisabled = !next || Number(next.minTokens) !== minTokens;
+  actions.appendChild(chIconButton("fa-solid fa-arrow-up", "up", upDisabled, "\u4E0A\u79FB\uFF08\u540C\u9608\u503C\u5185\uFF09"));
+  actions.appendChild(chIconButton("fa-solid fa-arrow-down", "down", downDisabled, "\u4E0B\u79FB\uFF08\u540C\u9608\u503C\u5185\uFF09"));
+  actions.appendChild(chIconButton("fa-solid fa-pen", "edit", false, "\u7F16\u8F91"));
+  actions.appendChild(chIconButton("fa-solid fa-trash", "del", false, "\u5220\u9664"));
+  row.appendChild(actions);
+  return row;
+}
+
+function chRouteEditorRow(rule, names) {
+  var row = document.createElement("div");
+  row.className = "ch-route-rule ch-route-rule-editor";
+  if (rule && rule.id) row.setAttribute("data-rule-id", rule.id);
+
+  var thresholdField = document.createElement("div");
+  thresholdField.className = "ch-route-editor-field";
+  var thresholdLabel = document.createElement("label");
+  thresholdLabel.textContent = "\u4E0A\u4E0B\u6587 \u2265";
+  thresholdField.appendChild(thresholdLabel);
+  var input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.step = "100";
+  input.className = "ch-route-editor-input";
+  input.setAttribute("data-field", "minTokens");
+  input.placeholder = "\u4F8B\u5982 4000";
+  if (rule && isFinite(Number(rule.minTokens))) input.value = String(Number(rule.minTokens));
+  thresholdField.appendChild(input);
+  var unit = document.createElement("span");
+  unit.textContent = "token";
+  thresholdField.appendChild(unit);
+  row.appendChild(thresholdField);
+
+  var presetField = document.createElement("div");
+  presetField.className = "ch-route-editor-field";
+  var presetLabel = document.createElement("label");
+  presetLabel.textContent = "\u8DEF\u7531\u5230";
+  presetField.appendChild(presetLabel);
+  var select = document.createElement("select");
+  select.className = "ch-route-editor-select";
+  select.setAttribute("data-field", "preset");
+  names.forEach(function (name) {
+    var option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  if (rule && rule.preset && names.indexOf(rule.preset) >= 0) select.value = rule.preset;
+  presetField.appendChild(select);
+  row.appendChild(presetField);
+
+  var actions = document.createElement("div");
+  actions.className = "ch-route-editor-actions";
+  var save = document.createElement("button");
+  save.type = "button";
+  save.className = "st-chatu8-btn";
+  save.setAttribute("data-act", "save");
+  save.appendChild(chIcon("fa-solid fa-check"));
+  save.appendChild(document.createTextNode(" \u4FDD\u5B58"));
+  actions.appendChild(save);
+  var cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "st-chatu8-btn ch-btn-quiet";
+  cancel.setAttribute("data-act", "cancel");
+  cancel.textContent = "\u53D6\u6D88";
+  actions.appendChild(cancel);
+  row.appendChild(actions);
+  return row;
+}
+
+function chRouteFindRule(ruleId) {
+  var cfg = chRouteEnsureConfig();
+  for (var i = 0; i < cfg.rules.length; i++) {
+    if (cfg.rules[i] && cfg.rules[i].id === ruleId) return cfg.rules[i];
+  }
+  return null;
+}
+
+function chRouteMoveRule(ruleId, dir) {
+  var cfg = chRouteEnsureConfig();
+  var sorted = chRouteSortedRules(cfg.rules);
+  var pos = -1;
+  for (var i = 0; i < sorted.length; i++) {
+    if (sorted[i] && sorted[i].id === ruleId) { pos = i; break; }
+  }
+  if (pos < 0) return;
+  var targetPos = pos + dir;
+  if (targetPos < 0 || targetPos >= sorted.length) return;
+  if (Number(sorted[pos].minTokens) !== Number(sorted[targetPos].minTokens)) return;
+  var a = cfg.rules.indexOf(sorted[pos]);
+  var b = cfg.rules.indexOf(sorted[targetPos]);
+  if (a < 0 || b < 0) return;
+  cfg.rules[a] = sorted[targetPos];
+  cfg.rules[b] = sorted[pos];
+  chSaveSettings();
+  chRouteRender();
+}
+
+function chRouteDeleteRule(ruleId) {
+  var cfg = chRouteEnsureConfig();
+  var idx = -1;
+  for (var i = 0; i < cfg.rules.length; i++) {
+    if (cfg.rules[i] && cfg.rules[i].id === ruleId) { idx = i; break; }
+  }
+  if (idx < 0) return;
+  cfg.rules.splice(idx, 1);
+  if (_chRouteEditingId === ruleId) _chRouteEditingId = null;
+  chSaveSettings();
+  chRouteRender();
+  chRouteSchedulePreview(0);
+  chToast("info", "\u5DF2\u5220\u9664\u8DEF\u7531\u89C4\u5219");
+}
+
+function chRouteCommitEditor() {
+  var list = document.getElementById("ch_route_rules");
+  if (!list) return;
+  var editor = list.querySelector(".ch-route-rule-editor");
+  if (!editor) return;
+  var minEl = editor.querySelector('[data-field="minTokens"]');
+  var presetEl = editor.querySelector('[data-field="preset"]');
+  var minTokens = Number(minEl ? minEl.value : NaN);
+  var preset = presetEl ? String(presetEl.value || "") : "";
+  if (!isFinite(minTokens) || minTokens < 0) {
+    chToast("warning", "\u9608\u503C\u9700\u8981\u662F\u4E0D\u5C0F\u4E8E 0 \u7684\u6570\u5B57");
+    if (minEl && minEl.focus) minEl.focus();
+    return;
+  }
+  minTokens = Math.round(minTokens);
+  if (!preset || !chPresetExists(preset)) {
+    chToast("warning", "\u8BF7\u9009\u62E9\u8981\u8DEF\u7531\u5230\u7684\u63D0\u793A\u8BCD\u9884\u8BBE");
+    return;
+  }
+  var cfg = chRouteEnsureConfig();
+  if (_chRouteEditingId === "__new__") {
+    if (cfg.rules.length >= CH_ROUTE_MAX_RULES) { chToast("warning", "\u6700\u591A 20 \u6761\u8DEF\u7531\u89C4\u5219"); return; }
+    cfg.rules.push({ id: chRouteNewId(), minTokens: minTokens, preset: preset });
+  } else {
+    var rule = chRouteFindRule(_chRouteEditingId);
+    if (!rule) { _chRouteEditingId = null; chRouteRender(); return; }
+    rule.minTokens = minTokens;
+    rule.preset = preset;
+  }
+  _chRouteEditingId = null;
+  chSaveSettings();
+  chRouteRender();
+  chRouteSchedulePreview(0);
+  chToast("success", "\u8DEF\u7531\u89C4\u5219\u5DF2\u4FDD\u5B58");
+}
+
+function chRouteRenderPreview(tokens, cfg) {
+  var conf = cfg || chRouteEnsureConfig();
+  var tokensEl = document.getElementById("ch_route_tokens");
+  var tokensSub = document.getElementById("ch_route_tokens_sub");
+  var hitEl = document.getElementById("ch_route_hit");
+  var hitSub = document.getElementById("ch_route_hit_sub");
+  var finalEl = document.getElementById("ch_route_final_preset");
+  var finalModelEl = document.getElementById("ch_route_final_model");
+  var finalSub = document.getElementById("ch_route_final_model_sub") || document.getElementById("ch_route_final_sub");
+  var valid = chRouteValidRules(conf);
+  var invalidCount = (conf.rules || []).length - valid.length;
+  var known = typeof tokens === "number" && tokens >= 0;
+  if (tokensEl) tokensEl.textContent = known ? Number(tokens).toLocaleString("zh-CN") : "\u2014";
+  if (tokensSub) tokensSub.textContent = known ? "\u4E0A\u4E0B\u6587 token\uFF08\u4F30\u7B97\uFF09" : "\u7EDF\u8BA1\u5931\u8D25 \u00B7 \u5C06\u4F7F\u7528\u9ED8\u8BA4\u9884\u8BBE";
+  var decision = chRouteDecide(known ? tokens : -1, conf);
+  if (hitEl) {
+    if (!known) hitEl.textContent = "\u7EDF\u8BA1\u5931\u8D25";
+    else if (decision.rule) hitEl.textContent = "\u2265 " + Number(decision.rule.minTokens).toLocaleString("zh-CN") + " token \u2192 " + decision.rule.preset;
+    else hitEl.textContent = "\u672A\u547D\u4E2D\u89C4\u5219";
+  }
+  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u65E0\u6CD5\u8BFB\u53D6\u4E0A\u4E0B\u6587\uFF0C\u4E0D\u963B\u585E\u751F\u6210");
+  var finalPreset = decision.preset;
+  if (finalEl) finalEl.textContent = finalPreset ? finalPreset : "\u4FDD\u6301\u5F53\u524D\u9884\u8BBE";
+  var binding = finalPreset ? chGetBinding(finalPreset) : null;
+  if (finalModelEl) finalModelEl.textContent = finalPreset ? (binding ? chModelLabel(binding.model) : "\u6CBF\u7528\u5F53\u524D\u53C2\u6570") : "\u672A\u914D\u7F6E\u9ED8\u8BA4\u9884\u8BBE";
+  if (finalSub) finalSub.textContent = finalPreset ? "\u6700\u7EC8\u751F\u6548\u9884\u8BBE" : "\u672A\u547D\u4E2D\u4E14\u672A\u914D\u7F6E\u9ED8\u8BA4\u9884\u8BBE";
+}
+
+async function chRouteRefreshPreview(force) {
+  if (!document.getElementById("ch_route_section")) return;
+  var cfg = chRouteEnsureConfig();
+  var tokens = await chRouteCountTokens(!!force);
+  chRouteRenderPreview(tokens, cfg);
+}
+
+function chRouteSchedulePreview(delay) {
+  if (_chRoutePreviewTimer) clearTimeout(_chRoutePreviewTimer);
+  _chRoutePreviewTimer = setTimeout(function () {
+    _chRoutePreviewTimer = null;
+    chRouteRefreshPreview(false);
+  }, typeof delay === "number" ? delay : 300);
+}
+
+function chRouteRender() {
+  var section = document.getElementById("ch_route_section");
+  if (!section) return;
+  var cfg = chRouteEnsureConfig();
+  var names = chPresetNames();
+  var enabledEl = document.getElementById("ch_route_enabled");
+  if (enabledEl) enabledEl.checked = !!cfg.enabled;
+  var body = document.getElementById("ch_route_body") || section;
+  body.classList.toggle("is-disabled", !cfg.enabled);
+  var disabledNote = document.getElementById("ch_route_disabled_note");
+  if (disabledNote) disabledNote.style.display = cfg.enabled ? "none" : "";
+
+  var defaultSelect = document.getElementById("ch_route_default_preset");
+  if (defaultSelect) {
+    var keep = cfg.defaultPreset || "";
+    defaultSelect.textContent = "";
+    var placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "\u672A\u8BBE\u7F6E\uFF08\u672A\u547D\u4E2D\u89C4\u5219\u65F6\u4FDD\u6301\u5F53\u524D\u9884\u8BBE\uFF09";
+    defaultSelect.appendChild(placeholder);
+    names.forEach(function (name) {
+      var option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      defaultSelect.appendChild(option);
+    });
+    defaultSelect.value = names.indexOf(keep) >= 0 ? keep : "";
+  }
+
+  var defaultBinding = cfg.defaultPreset ? chGetBinding(cfg.defaultPreset) : null;
+  var meta = document.getElementById("ch_route_default_meta");
+  if (meta) meta.style.display = defaultBinding ? "" : "none";
+  var defaultModel = document.getElementById("ch_route_default_model");
+  if (defaultModel) defaultModel.textContent = defaultBinding ? chModelLabel(defaultBinding.model) : "";
+
+  var rules = cfg.rules || [];
+  var valid = chRouteValidRules(cfg, names);
+  var countEl = document.getElementById("ch_route_count");
+  if (countEl) {
+    countEl.textContent = valid.length + " \u6761\u751F\u6548" + (rules.length - valid.length > 0 ? " \u00B7 " + (rules.length - valid.length) + " \u6761\u5931\u6548" : "");
+  }
+
+  var list = document.getElementById("ch_route_rules");
+  var empty = document.getElementById("ch_route_empty");
+  if (list) {
+    list.textContent = "";
+    var sorted = chRouteSortedRules(rules);
+    if (!sorted.length && _chRouteEditingId !== "__new__") {
+      if (empty) empty.style.display = "";
+    } else if (empty) {
+      empty.style.display = "none";
+    }
+    sorted.forEach(function (rule, idx) {
+      if (rule && _chRouteEditingId === rule.id) list.appendChild(chRouteEditorRow(rule, names));
+      else list.appendChild(chRouteRuleRow(rule, idx, names, sorted));
+    });
+    if (_chRouteEditingId === "__new__") list.appendChild(chRouteEditorRow(null, names));
+  }
+
+  var addButton = document.getElementById("ch_route_add");
+  if (addButton) addButton.disabled = rules.length >= CH_ROUTE_MAX_RULES;
+
+  chRouteRenderPreview(_chRouteLastTokens, cfg);
+}
+
+function chHandlePresetSelectChange() {
+  var select = document.getElementById("yusheid_novelai");
+  var current = chCurrentPresetName();
+  chRefreshBindingUi();
+  chRouteRender();
+  if (!select || select.value !== current) return;
+  var binding = chGetBinding(current);
+  if (binding && !_chBindingBusy) {
+    var applied = chApplyBinding(binding, current);
+    if (applied) chToast("info", "\u5DF2\u5E94\u7528\u9884\u8BBE\u300C" + current + "\u300D\u7ED1\u5B9A\u7684\u6A21\u578B\u53C2\u6570");
+  }
+}
+
+function initPresetBindingAndRoutingUI(settingsModal) {
+  chRouteEnsureConfig();
+  var bindClick = function (id, handler) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("click", function (event) { event.preventDefault(); handler(); });
+  };
+  var bindChange = function (id, handler) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("change", handler);
+  };
+
+  bindClick("ch_binding_capture", function () { chCaptureBinding(); });
+  bindClick("ch_binding_apply", function () { chApplyBindingToCurrent(); });
+  bindClick("ch_binding_clear", function () { chClearBinding(); });
+  bindClick("st_chatu8_binding_capture", function () { chCaptureBinding(); });
+  bindClick("st_chatu8_binding_apply", function () { chApplyBindingToCurrent(); });
+  bindClick("st_chatu8_binding_clear", function () { chClearBinding(); });
+
+  bindChange("ch_route_enabled", function (event) {
+    var cfg = chRouteEnsureConfig();
+    cfg.enabled = !!event.target.checked;
+    chSaveSettings();
+    chRouteRender();
+    chRouteSchedulePreview(0);
+    chToast("info", cfg.enabled ? "\u6309 Token \u8DEF\u7531\u5DF2\u5F00\u542F" : "\u6309 Token \u8DEF\u7531\u5DF2\u5173\u95ED");
+  });
+  bindChange("ch_route_default_preset", function (event) {
+    var cfg = chRouteEnsureConfig();
+    cfg.defaultPreset = String(event.target.value || "");
+    chSaveSettings();
+    chRouteRender();
+  });
+  bindClick("ch_route_add", function () {
+    if (chRouteEnsureConfig().rules.length >= CH_ROUTE_MAX_RULES) {
+      chToast("warning", "\u6700\u591A 20 \u6761\u8DEF\u7531\u89C4\u5219");
+      return;
+    }
+    _chRouteEditingId = "__new__";
+    chRouteRender();
+    var editorRow = document.querySelector("#ch_route_rules .ch-route-rule-editor");
+    if (editorRow && editorRow.scrollIntoView) editorRow.scrollIntoView({ block: "nearest" });
+  });
+
+  var rulesList = document.getElementById("ch_route_rules");
+  if (rulesList) {
+    rulesList.addEventListener("click", function (event) {
+      var button = event.target && event.target.closest ? event.target.closest("[data-act]") : null;
+      if (!button) return;
+      var act = button.getAttribute("data-act");
+      if (act === "cancel") {
+        _chRouteEditingId = null;
+        chRouteRender();
+        return;
+      }
+      if (act === "save") {
+        chRouteCommitEditor();
+        return;
+      }
+      var row = button.closest(".ch-route-rule");
+      var ruleId = row ? String(row.getAttribute("data-rule-id") || "") : "";
+      if (!ruleId) return;
+      if (act === "up") chRouteMoveRule(ruleId, -1);
+      else if (act === "down") chRouteMoveRule(ruleId, 1);
+      else if (act === "del") chRouteDeleteRule(ruleId);
+      else if (act === "edit") {
+        _chRouteEditingId = ruleId;
+        chRouteRender();
+        var editorInput = document.querySelector("#ch_route_rules .ch-route-rule-editor input");
+        if (editorInput && editorInput.focus) editorInput.focus();
+      }
+    });
+  }
+
+  bindChange("yusheid_novelai", function () { setTimeout(chHandlePresetSelectChange, 0); });
+
+  var routeSection = document.getElementById("ch_route_section");
+  if (routeSection) {
+    routeSection.addEventListener("click", function (event) {
+      var header = event.target && event.target.closest ? event.target.closest(".st-chatu8-section-header") : null;
+      if (header) chRouteSchedulePreview(80);
+    });
+  }
+
+  if (!_chBindingUiBound) {
+    _chBindingUiBound = true;
+    document.addEventListener("click", function (event) {
+      var item = event.target && event.target.closest ? event.target.closest(".st-chatu8-preset-box-item") : null;
+      if (!item) return;
+      setTimeout(function () { chRefreshBindingUi(); chRouteRender(); }, 250);
+    });
+  }
+
+  if (!_chRouteEventsBound) {
+    _chRouteEventsBound = true;
+    try {
+      var ctx = getContext() || {};
+      var es = ctx.eventSource || eventSource;
+      var types = ctx.eventTypes || event_types;
+      var invalidate = function () {
+        _chRouteTokenCacheKey = "";
+        _chRouteTokenCacheValue = -1;
+        if (document.getElementById("ch_route_section")) chRouteSchedulePreview(300);
+      };
+      if (es && types) {
+        ["MESSAGE_SENT", "MESSAGE_RECEIVED", "CHAT_CHANGED", "CHARACTER_EDITED", "GROUP_UPDATED"].forEach(function (name) {
+          var eventKey = types[name];
+          if (eventKey) {
+            try { es.on(eventKey, invalidate); } catch (err) { console.warn("[st-chatu8] 监听事件失败:", name, err); }
+          }
+        });
+      }
+    } catch (err) {
+      console.warn("[st-chatu8] 绑定路由刷新事件失败:", err);
+    }
+  }
+
+  chRefreshBindingUi();
+  chRouteRender();
+  chRouteSchedulePreview(60);
+
+  if (typeof window !== "undefined") {
+    window.__chatu8PresetBinding = {
+      getCurrentPreset: chCurrentPresetName,
+      getBinding: chGetBinding,
+      capture: chCaptureBinding,
+      applyToCurrent: chApplyBindingToCurrent,
+      applyBinding: chApplyBinding,
+      clear: chClearBinding,
+      readCurrentParams: chReadCurrentParams,
+      refresh: chRefreshBindingUi,
+      switchPreset: chSwitchPresetTo,
+      promptDirty: chPromptDirty
+    };
+    window.__chatu8PresetRouting = {
+      getConfig: chRouteEnsureConfig,
+      decide: chRouteDecide,
+      countTokens: chRouteCountTokens,
+      refreshPreview: chRouteRefreshPreview,
+      render: chRouteRender,
+      beforeGenerate: chRouteBeforeGenerate,
+      validRules: chRouteValidRules
+    };
+  }
+}
+
+function chRenamePresetInRouting(oldName, newName) {
+  try {
+    var cfg = chRouteEnsureConfig();
+    if (cfg.defaultPreset === oldName) cfg.defaultPreset = newName;
+    (cfg.rules || []).forEach(function (rule) {
+      if (rule && rule.preset === oldName) rule.preset = newName;
+    });
+    chSaveSettings();
+    chRouteRender();
+    chRefreshBindingUi();
+  } catch (err) {
+    console.warn("[st-chatu8] \u540C\u6B65\u8DEF\u7531\u9884\u8BBE\u540D\u5931\u8D25:", err);
+  }
+}
+
+function chNormalizeImportedPreset(preset) {
+  if (!preset || typeof preset !== "object") return preset;
+  if (preset.modelParams) {
+    if (preset.modelParams.mode !== "novelai" || !preset.modelParams.params || typeof preset.modelParams.params !== "object") delete preset.modelParams;
+  }
+  return preset;
+}
+
+function chImportRoutingConfig(importedRouting) {
+  try {
+    if (!importedRouting || typeof importedRouting !== "object") { chRouteRender(); return; }
+    var cfg = chRouteEnsureConfig();
+    if (typeof importedRouting.enabled === "boolean") cfg.enabled = importedRouting.enabled;
+    if (typeof importedRouting.defaultPreset === "string") cfg.defaultPreset = importedRouting.defaultPreset;
+    if (Array.isArray(importedRouting.rules)) {
+      cfg.rules = importedRouting.rules.map(function (rule) {
+        if (!rule || typeof rule !== "object") return null;
+        var minTokens = Number(rule.minTokens);
+        if (!isFinite(minTokens) || minTokens < 0) return null;
+        return { id: rule.id && String(rule.id) ? String(rule.id) : chRouteNewId(), minTokens: Math.round(minTokens), preset: String(rule.preset || "") };
+      }).filter(Boolean).slice(0, CH_ROUTE_MAX_RULES);
+    }
+    chSaveSettings();
+    chRouteRender();
+    chRefreshBindingUi();
+  } catch (err) {
+    console.warn("[st-chatu8] \u5BFC\u5165\u8DEF\u7531\u914D\u7F6E\u5931\u8D25:", err);
+  }
 }
 
 // utils/settings/vibeTransferGenerator.js
@@ -118719,6 +119754,7 @@ async function initUI({ check_update: check_update2 }) {
   window.refreshComfyuiProfileSelect = refreshComfyuiProfileSelect;
   window.refreshRunninghubProfileSelect = refreshRunninghubProfileSelect;
   initNovelaiUI(settingsModal);
+  initPresetBindingAndRoutingUI(settingsModal);
   initVibeGenerator(settingsModal);
   initVibeGroupEditor(settingsModal);
   initCharRefGroupEditor(settingsModal);

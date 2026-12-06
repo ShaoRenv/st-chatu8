@@ -21,6 +21,7 @@
 @import url('./styles/video_frame_extractor.css');
 @import url('./styles/video_asset_gen.css');
 @import url('./styles/presetBox.css');
+@import url('./styles/presetBinding.css');
 
 /* Sub-navigation styles */
 .st-chatu8-sub-nav {

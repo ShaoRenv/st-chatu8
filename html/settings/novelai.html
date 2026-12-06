@@ -39,6 +39,14 @@
                                 </div>
                             </div>
                             <div class="st-chatu8-preset-box-group">
+                                <span class="st-chatu8-preset-box-group-label">模型参数绑定</span>
+                                <div class="st-chatu8-preset-box-grid">
+                                    <button type="button" class="st-chatu8-preset-box-item" id="st_chatu8_binding_capture" title="把页面当前的模型参数绑定到本预设"><i class="fa-solid fa-link"></i><span>绑定参数</span></button>
+                                    <button type="button" class="st-chatu8-preset-box-item" id="st_chatu8_binding_apply" title="把本预设绑定的模型参数应用到页面"><i class="fa-solid fa-arrow-up"></i><span>应用参数</span></button>
+                                    <button type="button" class="st-chatu8-preset-box-item" id="st_chatu8_binding_clear" title="解除本预设的模型参数绑定"><i class="fa-solid fa-link-slash"></i><span>清除绑定</span></button>
+                                </div>
+                            </div>
+                            <div class="st-chatu8-preset-box-group">
                                 <span class="st-chatu8-preset-box-group-label">危险操作</span>
                                 <div class="st-chatu8-preset-box-grid">
                                     <button type="button" class="st-chatu8-preset-box-item danger" id="st_chatu8_tishici_delete_style_novelai" title="删除预设"><i class="fa-solid fa-trash"></i><span>删除预设</span></button>
@@ -47,6 +55,24 @@
                         </div>
                     </div>
                 </div>
+            </div>
+            <!-- 模型参数绑定卡（index.js 按 id 绑定） -->
+            <div class="ch-binding-card" id="ch_binding_card">
+                <div class="ch-binding-head">
+                    <div class="ch-binding-title">
+                        <i class="fa-solid fa-link"></i>
+                        <span>模型参数绑定</span>
+                        <span class="ch-badge is-off" id="ch_binding_badge"><i class="fa-solid fa-circle-check"></i> <span id="ch_binding_badge_text">未绑定</span></span>
+                    </div>
+                    <div class="ch-binding-target">当前预设 <strong id="ch_binding_preset_name">--</strong></div>
+                </div>
+                <div class="ch-binding-summary" id="ch_binding_summary"></div>
+                <div class="ch-binding-actions">
+                    <button type="button" class="st-chatu8-btn" id="ch_binding_capture" title="把页面当前的模型参数保存进本预设"><i class="fa-solid fa-download"></i> 读取当前参数</button>
+                    <button type="button" class="st-chatu8-btn" id="ch_binding_apply" title="把本预设绑定的模型参数写回页面"><i class="fa-solid fa-upload"></i> 应用到当前</button>
+                    <button type="button" class="st-chatu8-btn ch-btn-quiet" id="ch_binding_clear" title="解除本预设的模型参数绑定"><i class="fa-solid fa-link-slash"></i> 解除绑定</button>
+                </div>
+                <p class="ch-binding-note">切换提示词预设时自动应用该预设的模型参数；未绑定的预设沿用页面当前值。<strong>绑定范围</strong>：模型与它下面的全部生成参数（采样、噪点表、引导、尺寸、步数、V5 努力值等）。导出预设时会一并包含绑定参数。</p>
             </div>
             <div class="st-chatu8-field st-chatu8-trigger-entry-row">
                 <label for="promptTriggersEnabled_novelai">提示词触发器</label>
@@ -80,6 +106,83 @@
                 <textarea id="negativePrompt_novelai" class="st-chatu8-textarea" rows="4"></textarea>
                 <div id="novelai_negativePrompt_tokens" class="st-chatu8-token-display">当前占用: 0 / 512</div>
                 <div id="negativePrompt_novelai-results" class="ch-autocomplete-results"></div>
+            </div>
+        </div>
+    </div>
+    <!-- 按 Token 路由预设（index.js 按 id 绑定） -->
+    <div class="st-chatu8-settings-section st-chatu8-collapsible-section is-collapsed" data-section-id="token_routing_novelai" id="ch_route_section">
+        <div class="st-chatu8-section-header">
+            <h3 class="st-chatu8-section-title">按 Token 路由预设</h3>
+            <span class="st-chatu8-section-toggle">
+                <i class="fa-solid fa-chevron-down st-chatu8-section-toggle-icon"></i>
+            </span>
+        </div>
+        <div class="st-chatu8-section-body ch-route-body" id="ch_route_body">
+            <p class="ch-route-intro">根据当前对话的上下文 token 数量，自动切换到不同的<strong>提示词预设</strong>。规则指向的预设可以带自己的模型参数，命中后连同参数一起应用。</p>
+
+            <div class="st-chatu8-field ch-route-enable-field">
+                <label for="ch_route_enabled">启用 Token 路由</label>
+                <div class="st-chatu8-toggle" title="启用或关闭按上下文长度自动切换预设">
+                    <input id="ch_route_enabled" type="checkbox" />
+                    <span class="st-chatu8-slider"></span>
+                </div>
+            </div>
+            <div class="ch-route-disabled-note" id="ch_route_disabled_note" style="display: none;">关闭时不会按上下文长度切换预设，生成仍使用当前选中的预设。</div>
+
+            <div class="st-chatu8-field ch-route-default-field">
+                <label for="ch_route_default_preset">默认预设<small>低于第一条阈值时使用，也作为未命中任何规则的兜底</small></label>
+                <select id="ch_route_default_preset" class="st-chatu8-select"></select>
+            </div>
+            <div class="ch-route-default-meta" id="ch_route_default_meta" style="display: none;">
+                <i class="fa-solid fa-link"></i>
+                <span>默认预设已绑定模型参数：</span>
+                <code id="ch_route_default_model"></code>
+            </div>
+
+            <div class="ch-route-rules-head">
+                <div class="ch-route-rules-title">
+                    <i class="fa-solid fa-list-ordered"></i>
+                    <span>路由规则</span>
+                    <span class="ch-route-count" id="ch_route_count"></span>
+                </div>
+                <button type="button" class="st-chatu8-btn ch-route-add" id="ch_route_add"><i class="fa-solid fa-plus"></i> 添加规则</button>
+            </div>
+            <div class="ch-route-rules" id="ch_route_rules"></div>
+            <div class="ch-route-empty" id="ch_route_empty">暂无规则，所有生图都使用默认预设。</div>
+
+            <div class="ch-route-preview">
+                <div class="ch-route-preview-head">
+                    <div class="ch-route-preview-title"><i class="fa-solid fa-eye"></i> 实时预览</div>
+                    <span class="ch-route-live"><span class="ch-live-dot"></span>随对话自动更新</span>
+                </div>
+                <div class="ch-route-preview-grid">
+                    <div class="ch-route-cell">
+                        <div class="ch-route-cell-k">当前上下文</div>
+                        <div class="ch-route-cell-v"><span class="ch-route-big" id="ch_route_tokens">0</span><span class="ch-route-unit">token</span></div>
+                        <div class="ch-route-cell-sub" id="ch_route_tokens_sub"></div>
+                    </div>
+                    <div class="ch-route-cell">
+                        <div class="ch-route-cell-k">命中规则</div>
+                        <div class="ch-route-cell-v"><span class="ch-route-hit" id="ch_route_hit">--</span></div>
+                        <div class="ch-route-cell-sub" id="ch_route_hit_sub"></div>
+                    </div>
+                    <div class="ch-route-cell">
+                        <div class="ch-route-cell-k">最终预设</div>
+                        <div class="ch-route-cell-v"><span class="ch-route-final-preset" id="ch_route_final_preset">--</span><span class="ch-route-model" id="ch_route_final_model"></span></div>
+                        <div class="ch-route-cell-sub" id="ch_route_final_sub"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="ch-route-help">
+                <div class="ch-route-help-title"><i class="fa-solid fa-circle-question"></i> 说明</div>
+                <ul>
+                    <li>token 口径：本次生成实际发送的上下文，含系统提示词、世界书、角色卡与对话历史，不含即将生成的内容。</li>
+                    <li>规则按阈值从高到低依次匹配，命中第一条即停止；阈值相同时按列表顺序。</li>
+                    <li>未命中任何规则时使用默认预设，其绑定的模型参数同样生效。</li>
+                    <li>预设被删除后，规则仍保留但标记为失效，命中时自动跳过；可重新绑定预设或删除该规则。</li>
+                    <li>路由命中等同于在固定提示词区手动选择该预设，切换提示与未保存提醒照常生效。</li>
+                </ul>
             </div>
         </div>
     </div>
@@ -202,6 +305,10 @@
     </div>
     <div class="st-chatu8-settings-section">
         <h3>NovelAI 设置</h3>
+        <div class="ch-page-note" id="ch_binding_page_note" style="display: none;">
+            <i class="fa-solid fa-circle-info"></i>
+            <span id="ch_binding_page_note_text"></span>
+        </div>
             <div class="st-chatu8-field-col">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                     <label for="novelaiApi">NovelAI API</label>
