@@ -118,7 +118,7 @@
             </span>
         </div>
         <div class="st-chatu8-section-body ch-route-body" id="ch_route_body">
-            <p class="ch-route-intro">根据当前对话的上下文 token 数量，自动切换到不同的<strong>提示词预设</strong>。规则指向的预设可以带自己的模型参数，命中后连同参数一起应用。</p>
+            <p class="ch-route-intro">根据<strong>本次生图提示词</strong>的 token 数量（单图，几百 token 量级），自动切换到不同的<strong>提示词预设</strong>。规则指向的预设可以带自己的模型参数，命中后连同参数一起应用。</p>
 
             <div class="st-chatu8-field ch-route-enable-field">
                 <label for="ch_route_enabled">启用 Token 路由</label>
@@ -157,7 +157,7 @@
                 </div>
                 <div class="ch-route-preview-grid">
                     <div class="ch-route-cell">
-                        <div class="ch-route-cell-k">当前上下文</div>
+                        <div class="ch-route-cell-k">上次生图提示词</div>
                         <div class="ch-route-cell-v"><span class="ch-route-big" id="ch_route_tokens">0</span><span class="ch-route-unit">token</span></div>
                         <div class="ch-route-cell-sub" id="ch_route_tokens_sub"></div>
                     </div>
@@ -177,11 +177,11 @@
             <div class="ch-route-help">
                 <div class="ch-route-help-title"><i class="fa-solid fa-circle-question"></i> 说明</div>
                 <ul>
-                    <li>token 口径：本次生成实际发送的上下文，含系统提示词、世界书、角色卡与对话历史，不含即将生成的内容。</li>
-                    <li>规则按阈值从高到低依次匹配，命中第一条即停止；阈值相同时按列表顺序。</li>
+                    <li>token 口径：本次交给 NovelAI 的生图 tag 提示词（LLM 输出的那张图的提示词），用 NovelAI 分词器统计，不含固定提示词与预设拼装部分；一张图算一次。</li>
+                    <li>规则按阈值从高到低依次匹配，命中第一条即停止；阈值相同时按列表顺序。阈值常见范围是几百 token。</li>
                     <li>未命中任何规则时使用默认预设，其绑定的模型参数同样生效。</li>
                     <li>预设被删除后，规则仍保留但标记为失效，命中时自动跳过；可重新绑定预设或删除该规则。</li>
-                    <li>路由命中等同于在固定提示词区手动选择该预设，切换提示与未保存提醒照常生效。</li>
+                    <li>批量生图时每张图各自按自己的提示词判断；路由命中等同于在固定提示词区手动选择该预设。</li>
                 </ul>
             </div>
         </div>

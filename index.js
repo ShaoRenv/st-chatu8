@@ -89410,7 +89410,7 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
   }
   // 生成前按 Token 路由提示词预设（默认开启，可在 NovelAI 设置里关闭）
   try {
-    await chRouteBeforeGenerate();
+    await chRouteBeforeGenerate(change && change.trim() !== "" ? change : link);
   } catch (routeError) {
     console.warn("[st-chatu8] 生成前预设路由异常，继续使用当前预设：", routeError);
   }
@@ -99830,77 +99830,37 @@ function chRouteDecide(tokenCount, cfg) {
   return result;
 }
 
-function chRouteChatSignature() {
-  var ctx = {};
-  try { ctx = getContext() || {}; } catch (err) { ctx = {}; }
-  var chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-  var last = chat.length ? chat[chat.length - 1] : null;
-  var lastKey = last ? String(last.send_date || last.mes || "").slice(0, 64) : "";
-  var chatKey = String(ctx.chatId || (ctx.chatMetadata && ctx.chatMetadata.chat_file_name) || "");
-  var charKey = ctx.characterId != null && ctx.characterId !== "" ? String(ctx.characterId) : String(ctx.groupId || "");
-  return chatKey + "|" + charKey + "|" + chat.length + "|" + lastKey;
-}
-
-function chRouteBuildMessages() {
-  var ctx = {};
-  try { ctx = getContext() || {}; } catch (err) { ctx = {}; }
-  var messages = [];
-  var cardText = "";
-  try {
-    if (typeof ctx.getCharacterCardFields === "function") {
-      var fields = ctx.getCharacterCardFields() || {};
-      cardText = ["description", "personality", "scenario", "system_prompt", "post_history_instructions", "mesExamples"]
-        .map(function (key) { return fields[key] ? String(fields[key]) : ""; })
-        .filter(function (text) { return !!text; })
-        .join("\n");
-    }
-  } catch (err) { cardText = ""; }
-  if (!cardText && Array.isArray(ctx.characters) && ctx.characters[ctx.characterId]) {
-    var ch = ctx.characters[ctx.characterId];
-    cardText = [ch.description, ch.personality, ch.scenario].filter(Boolean).join("\n");
+// ---------- 生图提示词 token（功能2 的路由依据） ----------
+// 统计的是本次交给 NovelAI 的 tag 文本（LLM 输出的生图提示词），不是聊天上下文；
+// 复用插件自己的 NAI 分词器 calculateNovelAITokens，量级通常是几百 token。
+async function chRouteMeasurePromptTokens(promptText) {
+  var text = String(promptText == null ? "" : promptText).trim();
+  if (!text) {
+    _chRouteTokenCacheKey = "";
+    _chRouteTokenCacheValue = 0;
+    _chRouteLastTokens = 0;
+    return 0;
   }
-  if (cardText) messages.push({ role: "system", content: cardText });
-  var chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-  chat.forEach(function (message) {
-    if (!message || typeof message.mes !== "string" || !message.mes) return;
-    messages.push({ role: message.is_user ? "user" : "assistant", content: message.mes });
-  });
-  return messages;
-}
-
-function chRouteResolveTokenModel() {
-  try {
-    var ctx = getContext() || {};
-    var oai = ctx.chatCompletionSettings;
-    if (oai) {
-      var model = oai.openai_model || oai.custom_model || "";
-      if (model && String(model) !== "custom") return String(model);
-      if (oai.custom_model && String(oai.custom_model).trim()) return String(oai.custom_model).trim();
-    }
-  } catch (err) {}
-  return "gemini-2.5-pro";
-}
-
-async function chRouteCountTokens(force) {
-  var signature = chRouteChatSignature();
-  if (!force && _chRouteTokenCacheKey === signature && _chRouteTokenCacheValue >= 0) return _chRouteTokenCacheValue;
-  var messages = chRouteBuildMessages();
+  if (_chRouteTokenCacheKey === text && _chRouteTokenCacheValue >= 0) return _chRouteTokenCacheValue;
   var count = -1;
-  if (!messages.length) {
-    count = 0;
-  } else {
-    try {
-      count = await countTokens(messages, chRouteResolveTokenModel());
-    } catch (err) {
-      console.warn("[st-chatu8] 统计上下文 token 失败:", err);
-      count = -1;
-    }
-    if (typeof count !== "number" || !isFinite(count)) count = -1;
+  try {
+    if (typeof calculateNovelAITokens === "function") count = await calculateNovelAITokens(text);
+  } catch (err) {
+    console.warn("[st-chatu8] 计算生图提示词 token 失败:", err);
+    count = -1;
   }
-  _chRouteTokenCacheKey = signature;
+  if (typeof count !== "number" || !isFinite(count) || count <= 0) {
+    // 分词器不可用时按字符粗估（NAI 提示词约 1 token ≈ 2.2 字符），仅供路由判断
+    count = Math.max(1, Math.round(text.length / 2.2));
+  }
+  _chRouteTokenCacheKey = text;
   _chRouteTokenCacheValue = count;
   _chRouteLastTokens = count;
   return count;
+}
+
+function chRouteLastPromptTokens() {
+  return _chRouteLastTokens;
 }
 
 function chSwitchPresetTo(presetName) {
@@ -99956,7 +99916,7 @@ function chDirtySignature(presetName) {
   return parts.join("|");
 }
 
-async function chRouteBeforeGenerate() {
+async function chRouteBeforeGenerate(promptText) {
   var current = chCurrentPresetName();
   try {
     var cfg = chRouteEnsureConfig();
@@ -99964,7 +99924,8 @@ async function chRouteBeforeGenerate() {
     var hasRules = chRouteValidRules(cfg).length > 0;
     var hasDefault = !!(cfg.defaultPreset && chPresetExists(cfg.defaultPreset));
     if (!hasRules && !hasDefault) return { changed: false, preset: current, reason: "empty" };
-    var tokens = await chRouteCountTokens(true);
+    var tokens = await chRouteMeasurePromptTokens(promptText);
+    if (document.getElementById("ch_route_section")) chRouteRenderPreview(tokens, cfg);
     var decision = chRouteDecide(tokens, cfg);
     if (!decision.preset || decision.preset === current) {
       return { changed: false, preset: current, reason: "same", tokens: tokens };
@@ -99987,7 +99948,7 @@ async function chRouteBeforeGenerate() {
     var binding = chGetBinding(decision.preset);
     var applied = false;
     if (binding) applied = chApplyBinding(binding, decision.preset);
-    console.log("[st-chatu8] \u9884\u8BBE\u8DEF\u7531\uFF1A\u4E0A\u4E0B\u6587 " + tokens + " token \u2192 \u9884\u8BBE\u300C" + decision.preset + "\u300D" + (applied ? "\uFF08\u5DF2\u5E94\u7528\u7ED1\u5B9A\u53C2\u6570\uFF09" : ""));
+    console.log("[st-chatu8] \u9884\u8BBE\u8DEF\u7531\uFF1A\u751F\u56FE\u63D0\u793A\u8BCD " + tokens + " token \u2192 \u9884\u8BBE\u300C" + decision.preset + "\u300D" + (applied ? "\uFF08\u5DF2\u5E94\u7528\u7ED1\u5B9A\u53C2\u6570\uFF09" : ""));
     if (decision.rule) chToast("info", "\u5DF2\u6309 Token \u8DEF\u7531\u5207\u6362\u5230\u9884\u8BBE\u300C" + decision.preset + "\u300D");
     chRefreshBindingUi();
     chRouteRender();
@@ -100030,7 +99991,7 @@ function chRouteRuleRow(rule, idx, names, sorted) {
 
   var threshold = document.createElement("div");
   threshold.className = "ch-route-threshold";
-  threshold.appendChild(document.createTextNode("\u4E0A\u4E0B\u6587 \u2265 "));
+  threshold.appendChild(document.createTextNode("\u751F\u56FE\u63D0\u793A\u8BCD \u2265 "));
   var strong = document.createElement("strong");
   strong.textContent = isFinite(minTokens) ? minTokens.toLocaleString("zh-CN") : "?";
   threshold.appendChild(strong);
@@ -100083,15 +100044,15 @@ function chRouteEditorRow(rule, names) {
   var thresholdField = document.createElement("div");
   thresholdField.className = "ch-route-editor-field";
   var thresholdLabel = document.createElement("label");
-  thresholdLabel.textContent = "\u4E0A\u4E0B\u6587 \u2265";
+  thresholdLabel.textContent = "\u751F\u56FE\u63D0\u793A\u8BCD \u2265";
   thresholdField.appendChild(thresholdLabel);
   var input = document.createElement("input");
   input.type = "number";
   input.min = "0";
-  input.step = "100";
+  input.step = "50";
   input.className = "ch-route-editor-input";
   input.setAttribute("data-field", "minTokens");
-  input.placeholder = "\u4F8B\u5982 4000";
+  input.placeholder = "\u4F8B\u5982 400";
   if (rule && isFinite(Number(rule.minTokens))) input.value = String(Number(rule.minTokens));
   thresholdField.appendChild(input);
   var unit = document.createElement("span");
@@ -100228,26 +100189,25 @@ function chRouteRenderPreview(tokens, cfg) {
   var invalidCount = (conf.rules || []).length - valid.length;
   var known = typeof tokens === "number" && tokens >= 0;
   if (tokensEl) tokensEl.textContent = known ? Number(tokens).toLocaleString("zh-CN") : "\u2014";
-  if (tokensSub) tokensSub.textContent = known ? "\u4E0A\u4E0B\u6587 token\uFF08\u4F30\u7B97\uFF09" : "\u7EDF\u8BA1\u5931\u8D25 \u00B7 \u5C06\u4F7F\u7528\u9ED8\u8BA4\u9884\u8BBE";
+  if (tokensSub) tokensSub.textContent = known ? "\u5355\u56FE \u00B7 \u6700\u8FD1\u4E00\u6B21\u751F\u56FE\u63D0\u793A\u8BCD" : "\u751F\u56FE\u4E00\u6B21\u540E\u663E\u793A";
   var decision = chRouteDecide(known ? tokens : -1, conf);
   if (hitEl) {
-    if (!known) hitEl.textContent = "\u7EDF\u8BA1\u5931\u8D25";
+    if (!known) hitEl.textContent = "\u5C1A\u65E0\u6570\u636E";
     else if (decision.rule) hitEl.textContent = "\u2265 " + Number(decision.rule.minTokens).toLocaleString("zh-CN") + " token \u2192 " + decision.rule.preset;
     else hitEl.textContent = "\u672A\u547D\u4E2D\u89C4\u5219";
   }
-  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u65E0\u6CD5\u8BFB\u53D6\u4E0A\u4E0B\u6587\uFF0C\u4E0D\u963B\u585E\u751F\u6210");
+  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u751F\u56FE\u4E00\u6B21\u540E\u6309\u63D0\u793A\u8BCD token \u8DEF\u7531");
   var finalPreset = decision.preset;
   if (finalEl) finalEl.textContent = finalPreset ? finalPreset : "\u4FDD\u6301\u5F53\u524D\u9884\u8BBE";
   var binding = finalPreset ? chGetBinding(finalPreset) : null;
   if (finalModelEl) finalModelEl.textContent = finalPreset ? (binding ? chModelLabel(binding.model) : "\u6CBF\u7528\u5F53\u524D\u53C2\u6570") : "\u672A\u914D\u7F6E\u9ED8\u8BA4\u9884\u8BBE";
-  if (finalSub) finalSub.textContent = finalPreset ? "\u6700\u7EC8\u751F\u6548\u9884\u8BBE" : "\u672A\u547D\u4E2D\u4E14\u672A\u914D\u7F6E\u9ED8\u8BA4\u9884\u8BBE";
+  if (finalSub) finalSub.textContent = finalPreset ? (known ? "\u6700\u7EC8\u751F\u6548\u9884\u8BBE" : "\u9884\u8BBE\uFF08\u672A\u547D\u4E2D\u65F6\u4F7F\u7528\uFF09") : "\u672A\u547D\u4E2D\u4E14\u672A\u914D\u7F6E\u9ED8\u8BA4\u9884\u8BBE";
 }
 
 async function chRouteRefreshPreview(force) {
   if (!document.getElementById("ch_route_section")) return;
   var cfg = chRouteEnsureConfig();
-  var tokens = await chRouteCountTokens(!!force);
-  chRouteRenderPreview(tokens, cfg);
+  chRouteRenderPreview(_chRouteLastTokens, cfg);
 }
 
 function chRouteSchedulePreview(delay) {
@@ -100344,7 +100304,15 @@ function initPresetBindingAndRoutingUI(settingsModal) {
   };
   var bindChange = function (id, handler) {
     var el = document.getElementById(id);
-    if (el) el.addEventListener("change", handler);
+    if (!el) return;
+    // 插件里 .st-chatu8-toggle 是 jQuery 委托点击 + .trigger("change")，
+    // jQuery 的 trigger 不会派发原生事件，所以这里必须走 jQuery 监听，否则开关「关不掉」。
+    var jq = typeof window !== "undefined" ? window.jQuery : null;
+    if (jq && typeof jq === "function") {
+      jq(el).off("change.chPresetFeature").on("change.chPresetFeature", handler);
+    } else {
+      el.addEventListener("change", handler);
+    }
   };
 
   bindClick("ch_binding_capture", function () { chCaptureBinding(); });
@@ -100472,7 +100440,8 @@ function initPresetBindingAndRoutingUI(settingsModal) {
     window.__chatu8PresetRouting = {
       getConfig: chRouteEnsureConfig,
       decide: chRouteDecide,
-      countTokens: chRouteCountTokens,
+      measurePromptTokens: chRouteMeasurePromptTokens,
+      lastPromptTokens: chRouteLastPromptTokens,
       refreshPreview: chRouteRefreshPreview,
       render: chRouteRender,
       beforeGenerate: chRouteBeforeGenerate,
