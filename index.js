@@ -100495,6 +100495,322 @@ function chImportRoutingConfig(importedRouting) {
   }
 }
 
+// ==================== JPG → NAI PNG（把生成参数还原成 NovelAI 原格式 PNG） ====================
+// 用途：压缩加强等流程会把 PNG 转成 JPG，参数写在 EXIF 里；这个工具把 JPG 转回 PNG，
+// 并把参数重新写成 NovelAI 认的 PNG tEXt 文本块（Comment/Description/Software），
+// 这样 NovelAI 生态的解析工具（以及本插件自己的元数据读取）都能重新读到参数。
+var _chJpgCrcTable = null;
+var _chJpgLastResult = null;
+
+function chJpgCrc32(bytes) {
+  if (!_chJpgCrcTable) {
+    _chJpgCrcTable = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      _chJpgCrcTable[n] = c >>> 0;
+    }
+  }
+  var crc = 0xffffffff;
+  for (var i = 0; i < bytes.length; i++) crc = _chJpgCrcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function chJpgReadU16(u8, off, le) {
+  return le ? (u8[off] | (u8[off + 1] << 8)) : ((u8[off] << 8) | u8[off + 1]);
+}
+function chJpgReadU32(u8, off, le) {
+  if (le) return ((u8[off]) | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0;
+  return (((u8[off] << 24) >>> 0) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+}
+function chJpgDecodeText(bytes) {
+  var text = "";
+  try { text = new TextDecoder("utf-8").decode(bytes); } catch (err) { text = ""; }
+  return text.replace(/\u0000+$/g, "");
+}
+function chJpgDecodeAscii(bytes) {
+  if (!bytes || !bytes.length) return "";
+  var end = bytes.length;
+  while (end > 0 && bytes[end - 1] === 0) end--;
+  return chJpgDecodeText(bytes.subarray(0, end));
+}
+function chJpgDecodeUserComment(bytes) {
+  if (!bytes || !bytes.length) return "";
+  if (bytes.length <= 8) return chJpgDecodeText(bytes);
+  var head = "";
+  for (var i = 0; i < 8; i++) head += String.fromCharCode(bytes[i]);
+  if (head.indexOf("UNICODE") === 0) {
+    var out = "";
+    for (var j = 8; j + 1 < bytes.length; j += 2) {
+      var code = bytes[j] | (bytes[j + 1] << 8);
+      if (code === 0) break;
+      out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  if (head.indexOf("ASCII") === 0) return chJpgDecodeAscii(bytes.subarray(8));
+  return chJpgDecodeText(bytes);
+}
+
+// 解析 JPEG 的 APP1 Exif 段（II/MM 两种字节序都支持），取 0x010e/0x0131/0x9286/0x013b
+function chJpgParseExifSegment(seg) {
+  if (!seg || seg.length < 14) return null;
+  if (!(seg[4] === 0x45 && seg[5] === 0x78 && seg[6] === 0x69 && seg[7] === 0x66 && seg[8] === 0 && seg[9] === 0)) return null;
+  var tiff = seg.subarray(10);
+  if (tiff.length < 8) return null;
+  var le = tiff[0] === 0x49 && tiff[1] === 0x49;
+  var be = tiff[0] === 0x4d && tiff[1] === 0x4d;
+  if (!le && !be) return null;
+  var ifdOff = chJpgReadU32(tiff, 4, le);
+  if (ifdOff + 2 > tiff.length) return null;
+  var count = chJpgReadU16(tiff, ifdOff, le);
+  var result = { description: "", software: "", userComment: "", artist: "" };
+  for (var i = 0; i < count; i++) {
+    var entry = ifdOff + 2 + i * 12;
+    if (entry + 12 > tiff.length) break;
+    var tag = chJpgReadU16(tiff, entry, le);
+    var type = chJpgReadU16(tiff, entry + 2, le);
+    var num = chJpgReadU32(tiff, entry + 4, le);
+    var valueOff = chJpgReadU32(tiff, entry + 8, le);
+    if (type !== 2 && type !== 7) continue;
+    var size = num;
+    if (size <= 0 || size > 65535) continue;
+    var data = null;
+    if (size <= 4) data = tiff.subarray(entry + 8, entry + 8 + size);
+    else if (valueOff < tiff.length) data = tiff.subarray(valueOff, Math.min(tiff.length, valueOff + size));
+    if (!data || !data.length) continue;
+    if (tag === 0x010e) result.description = chJpgDecodeAscii(data);
+    else if (tag === 0x0131) result.software = chJpgDecodeAscii(data);
+    else if (tag === 0x9286) result.userComment = chJpgDecodeUserComment(data);
+    else if (tag === 0x013b) result.artist = chJpgDecodeAscii(data);
+  }
+  return result;
+}
+
+// 扫描 JPEG 段：Exif(APP1) + 注释段(COM)
+function chJpgExtractJpegMetadata(bytes) {
+  var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  var out = { exif: null, comments: [], found: false };
+  if (u8.length < 4 || u8[0] !== 0xff || u8[1] !== 0xd8) return out;
+  var i = 2;
+  while (i + 4 <= u8.length) {
+    if (u8[i] !== 0xff) break;
+    var marker = u8[i + 1];
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+    var len = (u8[i + 2] << 8) | u8[i + 3];
+    if (len < 2 || i + 2 + len > u8.length) break;
+    var seg = u8.subarray(i, i + 2 + len);
+    if (marker === 0xe1 && !out.exif) {
+      var parsed = chJpgParseExifSegment(seg);
+      if (parsed) out.exif = parsed;
+    } else if (marker === 0xfe && len > 2) {
+      var com = chJpgDecodeText(seg.subarray(4));
+      if (com) out.comments.push(com);
+    }
+    i += 2 + len;
+  }
+  out.found = !!(out.exif || out.comments.length);
+  return out;
+}
+
+// 从 EXIF/COM 里找出 NovelAI 的 Comment JSON（也兼容 "描述文本 + {json}" 的组合）
+function chJpgPickCommentJson(meta) {
+  var candidates = [];
+  if (meta.exif && meta.exif.userComment) candidates.push(meta.exif.userComment);
+  for (var ci = 0; ci < meta.comments.length; ci++) candidates.push(meta.comments[ci]);
+  if (meta.exif && meta.exif.description) candidates.push(meta.exif.description);
+  var parsed = null;
+  var raw = "";
+  for (var i = 0; i < candidates.length; i++) {
+    var text = String(candidates[i] || "").trim();
+    if (!text) continue;
+    var start = text.indexOf("{");
+    var end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      var body = text.slice(start, end + 1);
+      try {
+        var obj = JSON.parse(body);
+        if (obj && typeof obj === "object" && (obj.prompt || obj.uc || obj.steps || obj.seed || obj.sampler || obj.image)) {
+          parsed = obj;
+          raw = body;
+          break;
+        }
+      } catch (err) {}
+    }
+    if (!raw) raw = text;
+  }
+  return { parsed: parsed, raw: raw };
+}
+
+function chJpgBuildTextChunk(keyword, text) {
+  var enc = new TextEncoder();
+  var kw = enc.encode(String(keyword));
+  var body = enc.encode(String(text == null ? "" : text));
+  var dataLen = kw.length + 1 + body.length;
+  var chunk = new Uint8Array(12 + dataLen);
+  var view = new DataView(chunk.buffer);
+  view.setUint32(0, dataLen);
+  chunk.set(enc.encode("tEXt"), 4);
+  chunk.set(kw, 8);
+  chunk[8 + kw.length] = 0;
+  chunk.set(body, 8 + kw.length + 1);
+  view.setUint32(8 + dataLen, chJpgCrc32(chunk.subarray(4, 8 + dataLen)));
+  return chunk;
+}
+
+function chJpgInjectPngTextChunks(pngBytes, chunks) {
+  var u8 = pngBytes instanceof Uint8Array ? pngBytes : new Uint8Array(pngBytes);
+  if (!chunks || !chunks.length) return u8;
+  var off = 8;
+  var iendStart = -1;
+  while (off + 8 <= u8.length) {
+    var len = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+    var type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
+    if (type === "IEND") { iendStart = off; break; }
+    off += 12 + len;
+  }
+  if (iendStart < 0) return u8;
+  var extra = 0;
+  for (var i = 0; i < chunks.length; i++) extra += chunks[i].length;
+  var out = new Uint8Array(u8.length + extra);
+  out.set(u8.subarray(0, iendStart), 0);
+  var p = iendStart;
+  for (var j = 0; j < chunks.length; j++) { out.set(chunks[j], p); p += chunks[j].length; }
+  out.set(u8.subarray(iendStart), p);
+  return out;
+}
+
+function chJpgSanitizeFileName(name) {
+  return String(name || "image").replace(/\.[^.\/\\]+$/, "").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "image";
+}
+
+async function chJpgToNaiPngConvert(bytes, fileName) {
+  var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  var meta = chJpgExtractJpegMetadata(u8);
+  var picked = chJpgPickCommentJson(meta);
+  var commentText = "";
+  var metadataSource = "none";
+  if (picked.parsed && picked.raw) {
+    commentText = picked.raw;
+    metadataSource = meta.exif && meta.exif.userComment ? "exif-usercomment" : "jpeg-comment";
+  } else if (picked.raw) {
+    // 只有平文本（不是 NAI JSON）：包成最小可解析结构，原文放 Description
+    commentText = JSON.stringify({ prompt: picked.raw, uc: "" });
+    metadataSource = "plain-text";
+  }
+  var description = "";
+  if (meta.exif && meta.exif.description) description = meta.exif.description;
+  else if (picked.parsed && picked.parsed.prompt) description = String(picked.parsed.prompt);
+
+  var bitmap = await createImageBitmap(new Blob([u8], { type: "image/jpeg" }));
+  var imgWidth = bitmap.width;
+  var imgHeight = bitmap.height;
+  var canvas = document.createElement("canvas");
+  canvas.width = imgWidth;
+  canvas.height = imgHeight;
+  var ctx2 = canvas.getContext("2d");
+  ctx2.drawImage(bitmap, 0, 0);
+  if (bitmap.close) bitmap.close();
+  var pngBlob = await new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+  if (!pngBlob) throw new Error("PNG 编码失败");
+  var pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+
+  var chunks = [];
+  if (commentText) chunks.push(chJpgBuildTextChunk("Comment", commentText));
+  if (description) chunks.push(chJpgBuildTextChunk("Description", description));
+  if (commentText || description) chunks.push(chJpgBuildTextChunk("Software", "NovelAI"));
+  var outBytes = chJpgInjectPngTextChunks(pngBytes, chunks);
+  var result = {
+    bytes: outBytes,
+    blob: new Blob([outBytes], { type: "image/png" }),
+    fileName: chJpgSanitizeFileName(fileName) + ".nai.png",
+    meta: {
+      width: imgWidth,
+      height: imgHeight,
+      metadataSource: metadataSource,
+      hasComment: !!commentText,
+      parsed: picked.parsed,
+      description: description,
+      exifSoftware: meta.exif ? meta.exif.software : "",
+      inputBytes: u8.length,
+      outputBytes: outBytes.length
+    }
+  };
+  _chJpgLastResult = result;
+  return result;
+}
+
+function chJpgToNaiPngDownload(result) {
+  var url = URL.createObjectURL(result.blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = result.fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+}
+
+function chJpgToNaiPngDescribe(meta) {
+  var parts = [];
+  parts.push(meta.width + "×" + meta.height);
+  if (meta.metadataSource === "none") parts.push("未找到生成参数（输出为普通 PNG）");
+  else if (meta.metadataSource === "plain-text") parts.push("只找到文本参数，已按 prompt 写入");
+  else parts.push("已还原 NovelAI 参数（" + meta.metadataSource + "）");
+  if (meta.parsed && meta.parsed.prompt) parts.push("prompt: " + String(meta.parsed.prompt).slice(0, 120));
+  parts.push("输入 " + (meta.inputBytes / 1024).toFixed(1) + " KB → 输出 " + (meta.outputBytes / 1024).toFixed(1) + " KB");
+  return parts.join(" · ");
+}
+
+function initJpgToNaiPngUI(settingsModal) {
+  var button = document.getElementById("jpg-to-nai-png-btn");
+  var input = document.getElementById("jpg-to-nai-png-input");
+  var status = document.getElementById("jpg-to-nai-png-status");
+  var detail = document.getElementById("jpg-to-nai-png-detail");
+  if (!button || !input) return;
+  var setStatus = function (text) { if (status) status.textContent = text || ""; };
+  var setDetail = function (text) { if (detail) detail.textContent = text || ""; };
+  if (button._chJpgBound) {
+    // 设置页可能重新注入，绑定保留，刷新一次即可
+    return;
+  }
+  button._chJpgBound = true;
+  button.addEventListener("click", function (event) {
+    event.preventDefault();
+    input.value = "";
+    input.click();
+  });
+  input.addEventListener("change", async function () {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    setStatus("正在转换…");
+    setDetail("");
+    try {
+      var buffer = await file.arrayBuffer();
+      var result = await chJpgToNaiPngConvert(new Uint8Array(buffer), file.name);
+      chJpgToNaiPngDownload(result);
+      setStatus("已生成 " + result.fileName);
+      setDetail(chJpgToNaiPngDescribe(result.meta));
+      chToast(result.meta.hasComment ? "success" : "warning", result.meta.hasComment ? "已转成带 NovelAI 参数的 PNG" : "已转成 PNG，但没读到生成参数");
+    } catch (err) {
+      console.error("[st-chatu8] JPG 转 NAI PNG 失败:", err);
+      setStatus("转换失败");
+      setDetail(String(err && err.message ? err.message : err));
+      chToast("error", "转换失败：" + (err && err.message ? err.message : err));
+    }
+  });
+  if (typeof window !== "undefined") {
+    window.__chatu8JpgToNaiPng = {
+      convert: chJpgToNaiPngConvert,
+      extract: chJpgExtractJpegMetadata,
+      buildTextChunk: chJpgBuildTextChunk,
+      injectChunks: chJpgInjectPngTextChunks,
+      lastResult: function () { return _chJpgLastResult; }
+    };
+  }
+}
+
 // utils/settings/vibeTransferGenerator.js
 init_config();
 init_configDatabase();
@@ -119724,6 +120040,7 @@ async function initUI({ check_update: check_update2 }) {
   window.refreshRunninghubProfileSelect = refreshRunninghubProfileSelect;
   initNovelaiUI(settingsModal);
   initPresetBindingAndRoutingUI(settingsModal);
+  initJpgToNaiPngUI(settingsModal);
   initVibeGenerator(settingsModal);
   initVibeGroupEditor(settingsModal);
   initCharRefGroupEditor(settingsModal);

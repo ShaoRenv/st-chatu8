@@ -37,4 +37,14 @@
         </div>
         <div id="image-cache-info" class="st-chatu8-cache-info"></div>
     </div>
+    <div class="st-chatu8-settings-section">
+        <h3>JPG → NAI PNG（还原生成参数）</h3>
+        <p style="font-size:12px;opacity:.75;margin:0 0 10px;">把带生成参数（EXIF）的 JPG 转回 PNG，并把参数重新写成 NovelAI 原格式的 PNG 文本块（Comment / Description / Software），NovelAI 生态的解析工具可以重新读到 prompt、seed、采样器等。</p>
+        <div class="st-chatu8-cache-controls">
+            <button id="jpg-to-nai-png-btn" class="st-chatu8-btn"><i class="fa-solid fa-file-export"></i> 选择 JPG 并转换</button>
+            <span id="jpg-to-nai-png-status" style="font-size:12px;opacity:.75;"></span>
+        </div>
+        <input type="file" id="jpg-to-nai-png-input" accept=".jpg,.jpeg,image/jpeg" style="display:none;">
+        <div id="jpg-to-nai-png-detail" style="font-size:12px;opacity:.7;margin-top:8px;word-break:break-all;"></div>
+    </div>
 </div>
