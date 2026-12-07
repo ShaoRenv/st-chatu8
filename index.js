@@ -46931,6 +46931,86 @@ ${p1}`;
   }, { once: false });
   imageProcessContainer.appendChild(imageProcessButton);
   imageProcessContainer.appendChild(imageProcessMenu);
+  // 「预设生成 ▼」：选一个提示词预设，立即按它生成本张图（含该预设绑定的模型参数）
+  const presetGenerateContainer = doc.createElement("div");
+  presetGenerateContainer.className = "st-chatu8-preset-generate-container";
+  presetGenerateContainer.style.cssText = "position: relative; display: inline-block;";
+  const presetGenerateButton = doc.createElement("button");
+  presetGenerateButton.className = "st-chatu8-edit-button send";
+  presetGenerateButton.textContent = "\u9884\u8BBE\u751F\u6210 \u25BC";
+  presetGenerateButton.type = "button";
+  const presetGenerateMenu = doc.createElement("div");
+  presetGenerateMenu.className = "st-chatu8-preset-generate-menu";
+  presetGenerateMenu.style.cssText = "display: none; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 8px; background-color: var(--st-chatu8-bg-primary, #2a2a2a); border: 1px solid var(--st-chatu8-border-color, #444); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); padding: 8px; z-index: 120; min-width: 220px; max-width: 78vw; max-height: 60vh; overflow-y: auto; flex-direction: column; gap: 4px;";
+  const buildPresetGenerateMenu = () => {
+    presetGenerateMenu.textContent = "";
+    const hint = doc.createElement("div");
+    hint.textContent = "\u9009\u4E00\u4E2A\u9884\u8BBE\uFF0C\u7ACB\u5373\u7528\u4E0A\u65B9 tag \u6309\u8BE5\u9884\u8BBE\u751F\u6210";
+    hint.style.cssText = "font-size: 0.78em; opacity: 0.65; padding: 2px 6px 6px; line-height: 1.4; white-space: normal;";
+    presetGenerateMenu.appendChild(hint);
+    const presetNames2 = chPresetNames();
+    if (!presetNames2.length) {
+      const none = doc.createElement("div");
+      none.textContent = "\u6CA1\u6709\u53EF\u7528\u7684\u63D0\u793A\u8BCD\u9884\u8BBE";
+      none.style.cssText = "font-size: 0.85em; opacity: 0.6; padding: 6px;";
+      presetGenerateMenu.appendChild(none);
+      return;
+    }
+    const currentPreset = chCurrentPresetName();
+    presetNames2.forEach((presetName2) => {
+      const item = doc.createElement("button");
+      item.type = "button";
+      item.className = "st-chatu8-preset-generate-item";
+      item.style.cssText = "display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; background: transparent; border: none; border-radius: 6px; color: var(--st-chatu8-text-primary, #fff); cursor: pointer; font-size: 0.88em; text-align: left; white-space: nowrap;";
+      const check = doc.createElement("span");
+      check.textContent = presetName2 === currentPreset ? "\u2713" : "";
+      check.style.cssText = "width: 14px; flex: 0 0 14px; color: var(--st-chatu8-accent-primary, #8a7bff); font-weight: bold;";
+      item.appendChild(check);
+      const label = doc.createElement("span");
+      label.textContent = presetName2;
+      label.style.cssText = "flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis;";
+      item.appendChild(label);
+      const presetBinding = chGetBinding(presetName2);
+      const chip = doc.createElement("span");
+      chip.textContent = presetBinding ? chModelLabel(presetBinding.model) : "\u6CBF\u7528\u5F53\u524D\u53C2\u6570";
+      chip.style.cssText = "flex: 0 0 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: 0.78em; padding: 1px 6px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.18); opacity: " + (presetBinding ? "0.9" : "0.45") + ";";
+      item.appendChild(chip);
+      item.onmouseenter = () => { item.style.backgroundColor = "var(--st-chatu8-accent-secondary, #3a3a3a)"; };
+      item.onmouseleave = () => { item.style.backgroundColor = "transparent"; };
+      item.onclick = (clickEvent) => {
+        clickEvent.stopPropagation();
+        presetGenerateMenu.style.display = "none";
+        if (!chPresetExists(presetName2)) {
+          toastr.warning("\u9884\u8BBE\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+          buildPresetGenerateMenu();
+          return;
+        }
+        const applied = chApplyPresetForManualGenerate(presetName2);
+        if (!applied) {
+          toastr.error("\u5207\u6362\u9884\u8BBE\u5931\u8D25\uFF0C\u672C\u6B21\u672A\u751F\u6210");
+          return;
+        }
+        doSend();
+      };
+      presetGenerateMenu.appendChild(item);
+    });
+  };
+  presetGenerateButton.onclick = (clickEvent) => {
+    clickEvent.stopPropagation();
+    if (presetGenerateMenu.style.display === "flex") {
+      presetGenerateMenu.style.display = "none";
+      return;
+    }
+    buildPresetGenerateMenu();
+    presetGenerateMenu.style.display = "flex";
+  };
+  doc.addEventListener("click", (clickEvent) => {
+    if (!presetGenerateContainer.contains(clickEvent.target)) {
+      presetGenerateMenu.style.display = "none";
+    }
+  }, { once: false });
+  presetGenerateContainer.appendChild(presetGenerateButton);
+  presetGenerateContainer.appendChild(presetGenerateMenu);
   const modifyTagButton = doc.createElement("button");
   modifyTagButton.className = "st-chatu8-edit-button send";
   modifyTagButton.textContent = "\u4FEE\u6539tag";
@@ -47014,7 +47094,7 @@ ${p1}`;
       secondaryButtonRow.style.display = "flex";
       secondaryButtonRow.append(img2VideoItem, gorkVideoItem, sendButton, cancelButton);
     } else {
-      primaryButtonRow.append(imageProcessContainer, sendButton, cancelButton);
+      primaryButtonRow.append(imageProcessContainer, presetGenerateContainer, sendButton, cancelButton);
       secondaryButtonRow.style.display = "none";
     }
     sendButton.textContent = currentMode2 === "video" ? "\u751F\u6210\u89C6\u9891" : "\u751F\u6210\u56FE\u7247";
@@ -99521,6 +99601,7 @@ var _chRouteTokenCacheKey = "";
 var _chRouteTokenCacheValue = -1;
 var _chRouteLastTokens = -1;
 var _chRouteDirtySkipSig = "";
+var _chRouteManualSkipAt = 0;
 
 function chToast(level, message) {
   try {
@@ -99632,8 +99713,11 @@ function chApplyBinding(snapshot, presetName) {
     var merged = Object.assign({}, base, snapshot.params);
     s.novelai_model_configs[targetModel] = merged;
     Object.keys(merged).forEach(function (key) { s[key] = merged[key]; });
-    if (typeof refreshNovelaiUIFromSettings === "function") refreshNovelaiUIFromSettings(targetModel);
-    if (typeof saveModelConfigFromUI === "function") saveModelConfigFromUI(targetModel);
+    // 设置面板没打开时（长按图片直接生成）DOM 不存在，只写设置、不动 UI，避免 refresh 里空引用
+    if (document.getElementById("novelaimode")) {
+      if (typeof refreshNovelaiUIFromSettings === "function") refreshNovelaiUIFromSettings(targetModel);
+      if (typeof saveModelConfigFromUI === "function") saveModelConfigFromUI(targetModel);
+    }
     var fp = document.getElementById("fixedPrompt_novelai");
     if (fp) fp.dispatchEvent(new Event("input", { bubbles: true }));
     chSaveSettings();
@@ -99891,6 +99975,21 @@ function chSwitchPresetTo(presetName) {
   return true;
 }
 
+// 长按图片弹窗里「预设生成」：切到指定预设（含绑定模型参数），并让本次生成跳过 Token 路由
+function chApplyPresetForManualGenerate(presetName) {
+  try {
+    if (!chPresetExists(presetName)) return false;
+    chSwitchPresetTo(presetName);
+    var binding = chGetBinding(presetName);
+    if (binding) chApplyBinding(binding, presetName);
+    _chRouteManualSkipAt = Date.now();
+    return true;
+  } catch (err) {
+    console.warn("[st-chatu8] \u624B\u52A8\u6307\u5B9A\u9884\u8BBE\u751F\u6210\u5931\u8D25:", err);
+    return false;
+  }
+}
+
 function chPromptDirty(presetName) {
   var y = chEnsureYushe();
   var preset = y[presetName] || {};
@@ -99919,6 +100018,13 @@ function chDirtySignature(presetName) {
 async function chRouteBeforeGenerate(promptText) {
   var current = chCurrentPresetName();
   try {
+    if (_chRouteManualSkipAt) {
+      var manualAge = Date.now() - _chRouteManualSkipAt;
+      _chRouteManualSkipAt = 0;
+      if (manualAge < 20000) {
+        return { changed: false, preset: current, reason: "manual" };
+      }
+    }
     var cfg = chRouteEnsureConfig();
     if (!cfg.enabled) return { changed: false, preset: current, reason: "disabled" };
     var hasRules = chRouteValidRules(cfg).length > 0;
@@ -100436,6 +100542,17 @@ function initPresetBindingAndRoutingUI(settingsModal) {
       refresh: chRefreshBindingUi,
       switchPreset: chSwitchPresetTo,
       promptDirty: chPromptDirty
+    };
+    window.__chatu8PresetGenerate = {
+      applyForManualGenerate: chApplyPresetForManualGenerate,
+      manualSkipAt: function () { return _chRouteManualSkipAt; },
+      // 调试/自动化：用假 button 打开长按图片的编辑弹窗（真实入口是长按聊天里的图片）
+      openTestDialog: function (promptText) {
+        var probeButton = document.createElement("button");
+        probeButton.dataset.change = String(promptText || "1girl, solo, test prompt");
+        showEditDialog(null, probeButton);
+        return true;
+      }
     };
     window.__chatu8PresetRouting = {
       getConfig: chRouteEnsureConfig,
