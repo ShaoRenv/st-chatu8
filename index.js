@@ -9105,11 +9105,42 @@ function parsePromptStringWithCoordinates(promptString) {
   let ucMatch;
   while ((ucMatch = ucRegex.exec(promptString)) !== null) {
     const charId = parseInt(ucMatch[1], 10);
-    result[`Character ${charId} UC`] = ucMatch[2] ? ucMatch[2].trim() : "";
+    result["Character " + charId + " UC"] = ucMatch[2] ? ucMatch[2].trim() : "";
   }
-  addLog(`\u89E3\u6790\u7ED3\u679C: ${JSON.stringify(result, null, 2)}`);
+  // -tag 语法：Character N Prompt 里以 - 开头的 tag = 从正面移除，并自动加到同一角色的 Character N UC。
+  // 注意："-0.8::tag::" 是负权重语法，不当成移除标记。
+  for (const key of Object.keys(result)) {
+    const charMatch = key.match(/^Character (\d+) Prompt$/);
+    if (!charMatch) continue;
+    const rawPrompt = String(result[key] || "");
+    if (rawPrompt.indexOf("-") < 0 && rawPrompt.indexOf("\uFF0D") < 0) continue;
+    const positives = [];
+    const negatives = [];
+    for (const piece of rawPrompt.split(",")) {
+      const tag = piece.trim();
+      if (!tag) continue;
+      const firstChar = tag.charAt(0);
+      if ((firstChar === "-" || firstChar === "\uFF0D") && !/^[-\uFF0D]\d*\.?\d+::/.test(tag)) {
+        const stripped = tag.slice(1).trim();
+        if (stripped) negatives.push(stripped);
+      } else {
+        positives.push(tag);
+      }
+    }
+    if (!negatives.length) continue;
+    result[key] = positives.join(", ");
+    const ucKey = "Character " + charMatch[1] + " UC";
+    const existingUc = String(result[ucKey] || "").trim();
+    result[ucKey] = existingUc ? existingUc + ", " + negatives.join(", ") : negatives.join(", ");
+    addLog("[\u8D1F\u9762] Character " + charMatch[1] + " Prompt \u91CC\u7684 -tag \u5DF2\u79FB\u5230 UC: " + negatives.join(", "));
+  }
+  addLog("\u89E3\u6790\u7ED3\u679C: " + JSON.stringify(result, null, 2));
   return result;
 }
+if (typeof window !== "undefined") {
+  window.__chatu8ParsePromptDebug = parsePromptStringWithCoordinates;
+}
+
 function centersToCoordinates(centers) {
   if (!centers || typeof centers !== "string") return {};
   const trimmed = centers.trim();
