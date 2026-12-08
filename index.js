@@ -4022,6 +4022,16 @@ function detectMimeFromBuffer(buffer, isVideo = false) {
   }
   return isVideo ? "video/mp4" : "image/png";
 }
+function extensionFromMimeType(mimeType, isVideo = false) {
+  const mime = String(mimeType || "").toLowerCase();
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
+  if (mime.includes("webp")) return "webp";
+  if (mime.includes("gif")) return "gif";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("png")) return "png";
+  return isVideo ? "mp4" : "png";
+}
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -58106,7 +58116,7 @@ function showImagePreview(img, button, autoFullscreen = false) {
       const blob = await getItemBlob(currentTag, currentIndex);
       if (blob) {
         const mediaInfo = mediaInfos[currentIndex];
-        const ext = mediaInfo && mediaInfo.isVideo ? "mp4" : "png";
+        const ext = mediaInfo && mediaInfo.isVideo ? "mp4" : extensionFromMimeType(blob.type);
         const filename = `${currentTag.replace(/[^a-z0-9]/gi, "_").substring(0, 50)}-${currentIndex}.${ext}`;
         await downloadBlob(blob, filename);
       } else {
@@ -97298,7 +97308,7 @@ function showCacheImagePreview(initialUUID) {
       const url = URL.createObjectURL(blob);
       const link = doc.createElement("a");
       link.href = url;
-      const ext = isVideo ? "mp4" : "png";
+      const ext = isVideo ? "mp4" : extensionFromMimeType(blob.type);
       link.download = `${uuid}.${ext}`;
       doc.body.appendChild(link);
       link.click();
@@ -98808,7 +98818,6 @@ function initImageCache(settingsModal) {
         try {
           const mediaInfo = allCachedImages.find((img) => img.uuid === uuid);
           const isVideo = mediaInfo?.isVideo || false;
-          const ext = isVideo ? "mp4" : "png";
           let blob;
           if (mediaInfo?.source === "server" && mediaInfo?.path) {
             const response = await fetch(mediaInfo.path);
@@ -98819,6 +98828,7 @@ function initImageCache(settingsModal) {
             blob = await getImageBlobByUUID(uuid);
           }
           if (blob && blob.size > 0) {
+            const ext = isVideo ? "mp4" : extensionFromMimeType(blob.type);
             zip.file(`${uuid}.${ext}`, blob);
             successCount++;
           } else {
@@ -100763,15 +100773,11 @@ function chJpgExtractJpegMetadata(bytes) {
 }
 
 // 从 EXIF/COM 里找出 NovelAI 的 Comment JSON（也兼容 "描述文本 + {json}" 的组合）
-function chJpgPickCommentJson(meta) {
-  var candidates = [];
-  if (meta.exif && meta.exif.userComment) candidates.push(meta.exif.userComment);
-  for (var ci = 0; ci < meta.comments.length; ci++) candidates.push(meta.comments[ci]);
-  if (meta.exif && meta.exif.description) candidates.push(meta.exif.description);
+function chJpgPickCommentFromCandidates(candidates) {
   var parsed = null;
   var raw = "";
   for (var i = 0; i < candidates.length; i++) {
-    var text = String(candidates[i] || "").trim();
+    var text = String(candidates[i] == null ? "" : candidates[i]).trim();
     if (!text) continue;
     var start = text.indexOf("{");
     var end = text.lastIndexOf("}");
@@ -100790,7 +100796,54 @@ function chJpgPickCommentJson(meta) {
   }
   return { parsed: parsed, raw: raw };
 }
+function chJpgCandidatesFromJpegMeta(meta) {
+  var candidates = [];
+  if (meta.exif && meta.exif.userComment) candidates.push(meta.exif.userComment);
+  for (var ci = 0; ci < (meta.comments || []).length; ci++) candidates.push(meta.comments[ci]);
+  if (meta.exif && meta.exif.description) candidates.push(meta.exif.description);
+  return candidates;
+}
+function chJpgPickCommentJson(meta) {
+  return chJpgPickCommentFromCandidates(chJpgCandidatesFromJpegMeta(meta));
+}
 
+function chJpgSniffFormat(u8) {
+  if (u8.length >= 8 && u8[0] === 137 && u8[1] === 80 && u8[2] === 78 && u8[3] === 71) return "png";
+  if (u8.length >= 3 && u8[0] === 255 && u8[1] === 216) return "jpeg";
+  return "unknown";
+}
+// 读 PNG 的 tEXt 文本块（NovelAI 用的就是 tEXt；压缩类型这里不处理）
+function chJpgReadPngTextChunks(u8) {
+  var out = {};
+  if (u8.length < 16) return out;
+  var off = 8;
+  var decoder = new TextDecoder("utf-8");
+  while (off + 8 <= u8.length) {
+    var len = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+    var type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
+    if (type === "IEND") break;
+    if (type === "tEXt") {
+      var data = u8.subarray(off + 8, off + 8 + len);
+      var nul = -1;
+      for (var i = 0; i < data.length; i++) { if (data[i] === 0) { nul = i; break; } }
+      if (nul > 0) {
+        var key = decoder.decode(data.subarray(0, nul));
+        out[key] = decoder.decode(data.subarray(nul + 1));
+      }
+    }
+    off += 12 + len;
+  }
+  return out;
+}
+function chJpgPngSize(u8) {
+  try {
+    if (u8.length < 24) return { width: 0, height: 0 };
+    var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    return { width: dv.getUint32(16), height: dv.getUint32(20) };
+  } catch (err) {
+    return { width: 0, height: 0 };
+  }
+}
 function chJpgBuildTextChunk(keyword, text) {
   var enc = new TextEncoder();
   var kw = enc.encode(String(keyword));
@@ -100835,23 +100888,59 @@ function chJpgSanitizeFileName(name) {
 
 async function chJpgToNaiPngConvert(bytes, fileName) {
   var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  var meta = chJpgExtractJpegMetadata(u8);
-  var picked = chJpgPickCommentJson(meta);
+  var sourceFormat = chJpgSniffFormat(u8);
+  if (sourceFormat === "unknown") throw new Error("不是 JPG/PNG 图片");
+  var meta = { exif: null, comments: [], found: false };
+  var pngTexts = null;
+  var candidates = [];
+  if (sourceFormat === "jpeg") {
+    meta = chJpgExtractJpegMetadata(u8);
+    candidates = chJpgCandidatesFromJpegMeta(meta);
+  } else {
+    pngTexts = chJpgReadPngTextChunks(u8);
+    candidates = [pngTexts.Comment, pngTexts.Description, pngTexts.Title, pngTexts.Source].filter(function (v) { return !!v; });
+  }
+  var picked = chJpgPickCommentFromCandidates(candidates);
+
+  // 已经是带 NovelAI Comment 的 PNG：不改像素、不改参数，原样输出（只改文件名）
+  if (sourceFormat === "png" && pngTexts && picked.parsed && pngTexts.Comment) {
+    var sizeInfo = chJpgPngSize(u8);
+    var passthrough = {
+      bytes: u8,
+      blob: new Blob([u8], { type: "image/png" }),
+      fileName: chJpgSanitizeFileName(fileName) + ".nai.png",
+      meta: {
+        width: sizeInfo.width,
+        height: sizeInfo.height,
+        metadataSource: "png-text",
+        hasComment: true,
+        parsed: picked.parsed,
+        description: pngTexts.Description || "",
+        exifSoftware: pngTexts.Software || "",
+        inputBytes: u8.length,
+        outputBytes: u8.length
+      }
+    };
+    _chJpgLastResult = passthrough;
+    return passthrough;
+  }
+
   var commentText = "";
   var metadataSource = "none";
   if (picked.parsed && picked.raw) {
     commentText = picked.raw;
-    metadataSource = meta.exif && meta.exif.userComment ? "exif-usercomment" : "jpeg-comment";
+    if (sourceFormat === "jpeg") metadataSource = meta.exif && meta.exif.userComment ? "exif-usercomment" : "jpeg-comment";
+    else metadataSource = "png-text";
   } else if (picked.raw) {
-    // 只有平文本（不是 NAI JSON）：包成最小可解析结构，原文放 Description
     commentText = JSON.stringify({ prompt: picked.raw, uc: "" });
-    metadataSource = "plain-text";
+    metadataSource = sourceFormat === "png" ? "png-description" : "plain-text";
   }
   var description = "";
-  if (meta.exif && meta.exif.description) description = meta.exif.description;
+  if (sourceFormat === "jpeg" && meta.exif && meta.exif.description) description = meta.exif.description;
+  else if (sourceFormat === "png" && pngTexts && pngTexts.Description) description = pngTexts.Description;
   else if (picked.parsed && picked.parsed.prompt) description = String(picked.parsed.prompt);
 
-  var bitmap = await createImageBitmap(new Blob([u8], { type: "image/jpeg" }));
+  var bitmap = await createImageBitmap(new Blob([u8], { type: sourceFormat === "png" ? "image/png" : "image/jpeg" }));
   var imgWidth = bitmap.width;
   var imgHeight = bitmap.height;
   var canvas = document.createElement("canvas");
@@ -100867,6 +100956,7 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
   var chunks = [];
   if (commentText) chunks.push(chJpgBuildTextChunk("Comment", commentText));
   if (description) chunks.push(chJpgBuildTextChunk("Description", description));
+  if (sourceFormat === "jpeg" && meta.exif && meta.exif.software && meta.exif.software !== "NovelAI") chunks.push(chJpgBuildTextChunk("Source", meta.exif.software));
   if (commentText || description) chunks.push(chJpgBuildTextChunk("Software", "NovelAI"));
   var outBytes = chJpgInjectPngTextChunks(pngBytes, chunks);
   var result = {
@@ -100880,7 +100970,7 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
       hasComment: !!commentText,
       parsed: picked.parsed,
       description: description,
-      exifSoftware: meta.exif ? meta.exif.software : "",
+      exifSoftware: meta.exif ? meta.exif.software : (pngTexts ? (pngTexts.Software || "") : ""),
       inputBytes: u8.length,
       outputBytes: outBytes.length
     }
@@ -100954,7 +101044,8 @@ function initJpgToNaiPngUI(settingsModal) {
       extract: chJpgExtractJpegMetadata,
       buildTextChunk: chJpgBuildTextChunk,
       injectChunks: chJpgInjectPngTextChunks,
-      lastResult: function () { return _chJpgLastResult; }
+      lastResult: function () { return _chJpgLastResult; },
+      extForMime: extensionFromMimeType
     };
   }
 }
