@@ -9077,6 +9077,11 @@ function deduplicateTags(tagString) {
   }
   return result;
 }
+function chCountPromptTags(text) {
+  const raw = String(text == null ? "" : text).trim();
+  if (!raw) return 0;
+  return raw.split(",").map((t) => t.trim()).filter((t) => t.length > 0).length;
+}
 function getSortedCharacterIds(promptData) {
   if (!promptData || typeof promptData !== "object") return [];
   const ids = Object.keys(promptData).map((k) => {
@@ -47108,7 +47113,7 @@ ${p1}`;
   };
   const tokenDisplayContainer = doc.createElement("div");
   tokenDisplayContainer.className = "st-chatu8-token-display-panel";
-  tokenDisplayContainer.style.cssText = "font-size: 0.85em; color: inherit; opacity: 0.8; font-weight: 600; padding: 4px; display: flex; justify-content: space-between; margin-top: 4px; display: none;";
+  tokenDisplayContainer.style.cssText = "font-size: 0.85em; color: inherit; opacity: 0.8; font-weight: 600; padding: 4px; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; display: none;";
   const positiveTokensSpan = doc.createElement("span");
   positiveTokensSpan.id = "dialog-positive-tokens";
   positiveTokensSpan.textContent = "\u6B63\u9762\u603B\u5360\u7528: \u8BA1\u7B97\u4E2D...";
@@ -47230,13 +47235,15 @@ ${p1}`;
     let processedValue = processCharacterPrompt(input.value);
     processedValue = stripChineseAnnotations(processedValue).replace(/，/g, ",");
     processedValue = processedValue.replace(/\|centers\s*:[^;]+?(?=\s*;|\s*$)/gi, "").replace(/\|[^\s,;]+/g, "");
-    const presetId = extension_settings46[extensionName].yusheid_novelai || "\u9ED8\u8BA4";
+    const presetId = extension_settings46[extensionName].yusheid_novelai || "默认";
     const triggerRes = resolvePromptTriggers(processedValue, presetId, { previewStable: true });
     processedValue = triggerRes.cleanedPrompt;
     let positiveText = "";
     let negativeText = "";
     let charTokens = 0;
     let charNegTokens = 0;
+    let charTags = 0;
+    let charNegTags = 0;
     if (processedValue.includes("Scene Composition")) {
       const parsed = parsePromptStringWithCoordinates(processedValue);
       if (parsed) {
@@ -47247,10 +47254,12 @@ ${p1}`;
           const promptVal = parsed[`Character ${id} Prompt`];
           if (promptVal && promptVal.trim()) {
             charTokens += await calculateNovelAITokens(promptVal);
+            charTags += chCountPromptTags(promptVal);
           }
           const ucVal = parsed[`Character ${id} UC`];
           if (ucVal && ucVal.trim()) {
             charNegTokens += await calculateNovelAITokens(ucVal);
+            charNegTags += chCountPromptTags(ucVal);
           }
         }
       }
@@ -47271,14 +47280,19 @@ ${p1}`;
     const deduplicatedNegative = deduplicateTags(combinedNegative);
     const baseNegativeTokens = await calculateNovelAITokens(deduplicatedNegative);
     const totalNegative = baseNegativeTokens + charNegTokens;
+    const currentPositiveTags = chCountPromptTags(positiveText) + charTags;
+    const currentNegativeTags = chCountPromptTags(negativeText) + charNegTags;
+    const totalPositiveTags = chCountPromptTags(deduplicatedPositive) + charTags;
+    const totalNegativeTags = chCountPromptTags(deduplicatedNegative) + charNegTags;
     const maxTokens = getNovelAIMaxTokens(extension_settings46[extensionName]);
-    const triggerTag = triggerRes.matchedTriggers.length > 0 ? ` [\u89E6\u53D1\u5668:${triggerRes.effectivePresetLabel}${triggerRes.isRandomHit ? "~\u968F\u673A" : ""}]` : "";
-    positiveTokensSpan.textContent = `\u6B63\u9762: \u5F53\u524D ${pos2} + \u53BB\u91CD\u5408\u5E76\u9884\u8BBE = \u771F\u5B9E\u603B\u8BA1 ${totalPositive} / ${maxTokens}${triggerTag}`;
-    negativeTokensSpan.textContent = `\u8D1F\u9762: \u5F53\u524D ${neg2} + \u53BB\u91CD\u5408\u5E76\u9884\u8BBE = \u771F\u5B9E\u603B\u8BA1 ${totalNegative} / ${maxTokens}`;
+    const triggerTag = triggerRes.matchedTriggers.length > 0 ? ` [触发器:${triggerRes.effectivePresetLabel}${triggerRes.isRandomHit ? "~随机" : ""}]` : "";
+    positiveTokensSpan.textContent = `正面: 当前 ${currentPositiveTags} tag · ${pos2} token → 含预设 ${totalPositiveTags} tag · ${totalPositive} / ${maxTokens}${triggerTag}`;
+    negativeTokensSpan.textContent = `负面: 当前 ${currentNegativeTags} tag · ${neg2} token → 含预设 ${totalNegativeTags} tag · ${totalNegative}（不计入正面）`;
+    positiveTokensSpan.title = "「当前」只统计输入框里的提示词；「含预设」=当前+固定提示词预设+质量标签(AQT)，已去重。tag=逗号分隔的条数，token=模型分词数。";
+    negativeTokensSpan.title = "负面提示词单独计算，不占正面额度。「含预设」=角色负面+固定负面预设+内置 UCP 负面。";
     positiveTokensSpan.style.color = totalPositive > maxTokens ? "#ff6b6b" : "inherit";
     negativeTokensSpan.style.color = totalNegative > maxTokens ? "#ff6b6b" : "inherit";
   }
-  ;
   let tokenUpdateTimer;
   function debouncedUpdateDialogTokens() {
     clearTimeout(tokenUpdateTimer);
@@ -99958,6 +99972,34 @@ function chRouteDecide(tokenCount, cfg) {
 // ---------- 生图提示词 token（功能2 的路由依据） ----------
 // 统计的是本次交给 NovelAI 的 tag 文本（LLM 输出的生图提示词），不是聊天上下文；
 // 复用插件自己的 NAI 分词器 calculateNovelAITokens，量级通常是几百 token。
+// 统一口径：和编辑弹窗的「当前」完全一致——只数真正会发给模型的 tag 内容，
+// 不数 "Scene Composition:" / "Character N Prompt:" / |centers:C3 这类结构语法，
+// 也不含固定提示词预设（预设由弹窗的「含预设」单独显示）。
+async function chComputePromptContentTokens(promptText) {
+  var text = String(promptText == null ? "" : promptText);
+  if (!text.trim()) return 0;
+  var cleaned = text;
+  try {
+    var presetId = "";
+    try { presetId = typeof chCurrentPresetName === "function" ? chCurrentPresetName() : ""; } catch (e) {}
+    var triggerRes = resolvePromptTriggers(text, presetId || "默认", { previewStable: true });
+    if (triggerRes && typeof triggerRes.cleanedPrompt === "string") cleaned = triggerRes.cleanedPrompt;
+  } catch (err) {}
+  if (!cleaned.trim()) return 0;
+  if (cleaned.indexOf("Scene Composition") >= 0 || /Character\s+\d+\s+(Prompt|UC):/i.test(cleaned)) {
+    var parsed = parsePromptStringWithCoordinates(cleaned);
+    var total = 0;
+    var scene = parsed["Scene Composition"];
+    if (scene && String(scene).trim()) total += await calculateNovelAITokens(String(scene));
+    var ids = getSortedCharacterIds(parsed);
+    for (var i = 0; i < ids.length; i++) {
+      var promptPart = parsed["Character " + ids[i] + " Prompt"];
+      if (promptPart && String(promptPart).trim()) total += await calculateNovelAITokens(String(promptPart));
+    }
+    if (total > 0) return total;
+  }
+  return await calculateNovelAITokens(cleaned);
+}
 async function chRouteMeasurePromptTokens(promptText) {
   var text = String(promptText == null ? "" : promptText).trim();
   if (!text) {
@@ -99969,21 +100011,21 @@ async function chRouteMeasurePromptTokens(promptText) {
   if (_chRouteTokenCacheKey === text && _chRouteTokenCacheValue >= 0) return _chRouteTokenCacheValue;
   var count = -1;
   try {
-    if (typeof calculateNovelAITokens === "function") count = await calculateNovelAITokens(text);
+    if (typeof chComputePromptContentTokens === "function") count = await chComputePromptContentTokens(text);
   } catch (err) {
     console.warn("[st-chatu8] 计算生图提示词 token 失败:", err);
     count = -1;
   }
   if (typeof count !== "number" || !isFinite(count) || count <= 0) {
-    // 分词器不可用时按字符粗估（NAI 提示词约 1 token ≈ 2.2 字符），仅供路由判断
-    count = Math.max(1, Math.round(text.length / 2.2));
+    // 分词器不可用时按字符粗估（先剥掉结构语法），仅供路由判断
+    var fallbackText = text.replace(/\|centers\s*:[^;,]+/gi, "").replace(/(?:Scene Composition|Character\s+\d+\s+(?:Prompt|UC)):/gi, "");
+    count = Math.max(1, Math.round(fallbackText.length / 2.2));
   }
   _chRouteTokenCacheKey = text;
   _chRouteTokenCacheValue = count;
   _chRouteLastTokens = count;
   return count;
 }
-
 function chRouteLastPromptTokens() {
   return _chRouteLastTokens;
 }
@@ -100336,14 +100378,14 @@ function chRouteRenderPreview(tokens, cfg) {
   var invalidCount = (conf.rules || []).length - valid.length;
   var known = typeof tokens === "number" && tokens >= 0;
   if (tokensEl) tokensEl.textContent = known ? Number(tokens).toLocaleString("zh-CN") : "\u2014";
-  if (tokensSub) tokensSub.textContent = known ? "\u5355\u56FE \u00B7 \u6700\u8FD1\u4E00\u6B21\u751F\u56FE\u63D0\u793A\u8BCD" : "\u751F\u56FE\u4E00\u6B21\u540E\u663E\u793A";
+  if (tokensSub) tokensSub.textContent = known ? "\u5355\u56FE tag \u5185\u5BB9 token\uFF08\u4E0D\u542B\u9884\u8BBE\uFF09" : "\u751F\u56FE\u4E00\u6B21\u540E\u663E\u793A";
   var decision = chRouteDecide(known ? tokens : -1, conf);
   if (hitEl) {
     if (!known) hitEl.textContent = "\u5C1A\u65E0\u6570\u636E";
     else if (decision.rule) hitEl.textContent = "\u2265 " + Number(decision.rule.minTokens).toLocaleString("zh-CN") + " token \u2192 " + decision.rule.preset;
     else hitEl.textContent = "\u672A\u547D\u4E2D\u89C4\u5219";
   }
-  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u751F\u56FE\u4E00\u6B21\u540E\u6309\u63D0\u793A\u8BCD token \u8DEF\u7531");
+  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u751F\u56FE\u4E00\u6B21\u540E\u6309 tag \u5185\u5BB9 token \u8DEF\u7531");
   var finalPreset = decision.preset;
   if (finalEl) finalEl.textContent = finalPreset ? finalPreset : "\u4FDD\u6301\u5F53\u524D\u9884\u8BBE";
   var binding = finalPreset ? chGetBinding(finalPreset) : null;
