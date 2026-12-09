@@ -99655,6 +99655,7 @@ var _chRouteEditingId = null;
 var _chRouteTokenCacheKey = "";
 var _chRouteTokenCacheValue = -1;
 var _chRouteLastTokens = -1;
+var _chRouteLastTokenDetail = null;
 var _chRouteDirtySkipSig = "";
 var _chRouteManualSkipAt = 0;
 
@@ -99970,35 +99971,57 @@ function chRouteDecide(tokenCount, cfg) {
 }
 
 // ---------- 生图提示词 token（功能2 的路由依据） ----------
-// 统计的是本次交给 NovelAI 的 tag 文本（LLM 输出的生图提示词），不是聊天上下文；
-// 复用插件自己的 NAI 分词器 calculateNovelAITokens，量级通常是几百 token。
-// 统一口径：和编辑弹窗的「当前」完全一致——只数真正会发给模型的 tag 内容，
-// 不数 "Scene Composition:" / "Character N Prompt:" / |centers:C3 这类结构语法，
-// 也不含固定提示词预设（预设由弹窗的「含预设」单独显示）。
-async function chComputePromptContentTokens(promptText) {
+// 口径 = 编辑弹窗里的「真实总计」：正文 tag + 当前预设的固定提示词（前/后）+ 质量标签(AQT)，去重；
+// 不含负面。tag 结构语法（Scene Composition: / Character N Prompt: / |centers:C3）不单独计入。
+// 这样路由判断的数字和弹窗显示的是同一个数，不会出现 267 / 320 两套。
+async function chMeasurePromptTokenBreakdown(promptText) {
   var text = String(promptText == null ? "" : promptText);
-  if (!text.trim()) return 0;
-  var cleaned = text;
+  var result = { total: 0, content: 0, preset: 0, presetId: "" };
+  if (!text.trim()) return result;
+  var settings3 = chSettings();
+  var presetId = "";
+  try { presetId = typeof chCurrentPresetName === "function" ? chCurrentPresetName() : ""; } catch (e) {}
+  if (!presetId) presetId = (settings3 && settings3.yusheid_novelai) || "默认";
+  result.presetId = presetId;
+  var cleaned = text.replace(/，/g, ",");
+  cleaned = cleaned.replace(/\|centers\s*:[^;]+?(?=\s*;|\s*$)/gi, "").replace(/\|[^\s,;]+/g, "");
+  var fixedPositive = "";
+  var fixedPositiveEnd = "";
   try {
-    var presetId = "";
-    try { presetId = typeof chCurrentPresetName === "function" ? chCurrentPresetName() : ""; } catch (e) {}
-    var triggerRes = resolvePromptTriggers(text, presetId || "默认", { previewStable: true });
-    if (triggerRes && typeof triggerRes.cleanedPrompt === "string") cleaned = triggerRes.cleanedPrompt;
+    var triggerRes = resolvePromptTriggers(cleaned, presetId, { previewStable: true });
+    if (triggerRes) {
+      if (typeof triggerRes.cleanedPrompt === "string") cleaned = triggerRes.cleanedPrompt;
+      fixedPositive = triggerRes.fixedPrompt || "";
+      fixedPositiveEnd = triggerRes.fixedPrompt_end || "";
+    }
   } catch (err) {}
-  if (!cleaned.trim()) return 0;
+  if (!cleaned.trim()) return result;
+  var positiveText = "";
+  var charTokens = 0;
   if (cleaned.indexOf("Scene Composition") >= 0 || /Character\s+\d+\s+(Prompt|UC):/i.test(cleaned)) {
     var parsed = parsePromptStringWithCoordinates(cleaned);
-    var total = 0;
-    var scene = parsed["Scene Composition"];
-    if (scene && String(scene).trim()) total += await calculateNovelAITokens(String(scene));
+    positiveText = parsed["Scene Composition"] || "";
     var ids = getSortedCharacterIds(parsed);
     for (var i = 0; i < ids.length; i++) {
       var promptPart = parsed["Character " + ids[i] + " Prompt"];
-      if (promptPart && String(promptPart).trim()) total += await calculateNovelAITokens(String(promptPart));
+      if (promptPart && String(promptPart).trim()) charTokens += await calculateNovelAITokens(String(promptPart));
     }
-    if (total > 0) return total;
+  } else {
+    positiveText = cleaned;
   }
-  return await calculateNovelAITokens(cleaned);
+  // 正文也先去重再量，这样「正文 + 预设」一定等于总数，不会被重复 tag 撑出负数。
+  var contentTokens = (await calculateNovelAITokens(deduplicateTags(positiveText))) + charTokens;
+  var presetsText = getNovelAIQualityPresetsText(settings3);
+  var combinedPositive = [fixedPositive, positiveText, fixedPositiveEnd, presetsText.aqt].filter(function (p) { return p && p.trim(); }).join(", ");
+  var deduplicatedPositive = deduplicateTags(combinedPositive);
+  var baseTokens = await calculateNovelAITokens(deduplicatedPositive);
+  var total = baseTokens + charTokens;
+  if (!(total > 0)) total = await calculateNovelAITokens(cleaned);
+  if (!(contentTokens > 0)) contentTokens = total;
+  result.content = contentTokens;
+  result.total = total;
+  result.preset = Math.max(0, total - contentTokens);
+  return result;
 }
 async function chRouteMeasurePromptTokens(promptText) {
   var text = String(promptText == null ? "" : promptText).trim();
@@ -100006,30 +100029,38 @@ async function chRouteMeasurePromptTokens(promptText) {
     _chRouteTokenCacheKey = "";
     _chRouteTokenCacheValue = 0;
     _chRouteLastTokens = 0;
+    _chRouteLastTokenDetail = null;
     return 0;
   }
   if (_chRouteTokenCacheKey === text && _chRouteTokenCacheValue >= 0) return _chRouteTokenCacheValue;
   var count = -1;
+  var detail = null;
   try {
-    if (typeof chComputePromptContentTokens === "function") count = await chComputePromptContentTokens(text);
+    if (typeof chMeasurePromptTokenBreakdown === "function") {
+      detail = await chMeasurePromptTokenBreakdown(text);
+      count = detail && detail.total;
+    }
   } catch (err) {
     console.warn("[st-chatu8] 计算生图提示词 token 失败:", err);
     count = -1;
   }
   if (typeof count !== "number" || !isFinite(count) || count <= 0) {
-    // 分词器不可用时按字符粗估（先剥掉结构语法），仅供路由判断
     var fallbackText = text.replace(/\|centers\s*:[^;,]+/gi, "").replace(/(?:Scene Composition|Character\s+\d+\s+(?:Prompt|UC)):/gi, "");
     count = Math.max(1, Math.round(fallbackText.length / 2.2));
+    detail = { total: count, content: count, preset: 0, presetId: (chSettings() || {}).yusheid_novelai || "" };
   }
   _chRouteTokenCacheKey = text;
   _chRouteTokenCacheValue = count;
   _chRouteLastTokens = count;
+  _chRouteLastTokenDetail = { total: count, content: Number(detail.content) || 0, preset: Number(detail.preset) || 0, presetId: detail.presetId || "" };
   return count;
 }
 function chRouteLastPromptTokens() {
   return _chRouteLastTokens;
 }
-
+function chRouteLastPromptDetail() {
+  return _chRouteLastTokenDetail;
+}
 function chSwitchPresetTo(presetName) {
   var y = chEnsureYushe();
   if (!chPresetExists(presetName)) return false;
@@ -100180,7 +100211,7 @@ function chRouteRuleRow(rule, idx, names, sorted) {
 
   var threshold = document.createElement("div");
   threshold.className = "ch-route-threshold";
-  threshold.appendChild(document.createTextNode("\u751F\u56FE\u63D0\u793A\u8BCD \u2265 "));
+  threshold.appendChild(document.createTextNode("\u6B63\u9762\uFF08\u542B\u9884\u8BBE\uFF09\u2265 "));
   var strong = document.createElement("strong");
   strong.textContent = isFinite(minTokens) ? minTokens.toLocaleString("zh-CN") : "?";
   threshold.appendChild(strong);
@@ -100233,7 +100264,7 @@ function chRouteEditorRow(rule, names) {
   var thresholdField = document.createElement("div");
   thresholdField.className = "ch-route-editor-field";
   var thresholdLabel = document.createElement("label");
-  thresholdLabel.textContent = "\u751F\u56FE\u63D0\u793A\u8BCD \u2265";
+  thresholdLabel.textContent = "\u6B63\u9762\uFF08\u542B\u9884\u8BBE\uFF09\u2265";
   thresholdField.appendChild(thresholdLabel);
   var input = document.createElement("input");
   input.type = "number";
@@ -100378,14 +100409,20 @@ function chRouteRenderPreview(tokens, cfg) {
   var invalidCount = (conf.rules || []).length - valid.length;
   var known = typeof tokens === "number" && tokens >= 0;
   if (tokensEl) tokensEl.textContent = known ? Number(tokens).toLocaleString("zh-CN") : "\u2014";
-  if (tokensSub) tokensSub.textContent = known ? "\u5355\u56FE tag \u5185\u5BB9 token\uFF08\u4E0D\u542B\u9884\u8BBE\uFF09" : "\u751F\u56FE\u4E00\u6B21\u540E\u663E\u793A";
+  var lastDetail = _chRouteLastTokenDetail;
+  if (tokensSub) {
+    if (!known) tokensSub.textContent = "\u751F\u56FE\u4E00\u6B21\u540E\u663E\u793A";
+    else if (lastDetail && Number(lastDetail.total) === Number(tokens)) tokensSub.textContent = "\u5355\u56FE \u00B7 \u6B63\u6587 " + Number(lastDetail.content).toLocaleString("zh-CN") + " + \u9884\u8BBE " + Number(lastDetail.preset).toLocaleString("zh-CN") + " token\uFF08\u4E0D\u542B\u8D1F\u9762\uFF09";
+    else tokensSub.textContent = "\u5355\u56FE \u00B7 \u6B63\u9762\u63D0\u793A\u8BCD\uFF08\u542B\u9884\u8BBE\uFF0C\u4E0D\u542B\u8D1F\u9762\uFF09";
+  }
+  if (tokensEl) tokensEl.title = "\u6B63\u9762\u63D0\u793A\u8BCD token = \u6B63\u6587 tag + \u5F53\u524D\u9884\u8BBE\u56FA\u5B9A\u63D0\u793A\u8BCD + AQT\uFF0C\u4E0D\u542B\u8D1F\u9762";
   var decision = chRouteDecide(known ? tokens : -1, conf);
   if (hitEl) {
     if (!known) hitEl.textContent = "\u5C1A\u65E0\u6570\u636E";
     else if (decision.rule) hitEl.textContent = "\u2265 " + Number(decision.rule.minTokens).toLocaleString("zh-CN") + " token \u2192 " + decision.rule.preset;
     else hitEl.textContent = "\u672A\u547D\u4E2D\u89C4\u5219";
   }
-  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u751F\u56FE\u4E00\u6B21\u540E\u6309 tag \u5185\u5BB9 token \u8DEF\u7531");
+  if (hitSub) hitSub.textContent = invalidCount ? "\u5DF2\u8DF3\u8FC7 " + invalidCount + " \u6761\u5931\u6548\u89C4\u5219" : (known ? "\u6309\u9608\u503C\u4ECE\u9AD8\u5230\u4F4E\u5339\u914D" : "\u751F\u56FE\u4E00\u6B21\u540E\u6309\u6B63\u9762 token\uFF08\u542B\u9884\u8BBE\uFF09\u8DEF\u7531");
   var finalPreset = decision.preset;
   if (finalEl) finalEl.textContent = finalPreset ? finalPreset : "\u4FDD\u6301\u5F53\u524D\u9884\u8BBE";
   var binding = finalPreset ? chGetBinding(finalPreset) : null;
@@ -100642,6 +100679,7 @@ function initPresetBindingAndRoutingUI(settingsModal) {
       decide: chRouteDecide,
       measurePromptTokens: chRouteMeasurePromptTokens,
       lastPromptTokens: chRouteLastPromptTokens,
+      lastPromptDetail: chRouteLastPromptDetail,
       refreshPreview: chRouteRefreshPreview,
       render: chRouteRender,
       beforeGenerate: chRouteBeforeGenerate,
