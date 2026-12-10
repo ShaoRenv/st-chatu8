@@ -9077,11 +9077,6 @@ function deduplicateTags(tagString) {
   }
   return result;
 }
-function chCountPromptTags(text) {
-  const raw = String(text == null ? "" : text).trim();
-  if (!raw) return 0;
-  return raw.split(",").map((t) => t.trim()).filter((t) => t.length > 0).length;
-}
 function getSortedCharacterIds(promptData) {
   if (!promptData || typeof promptData !== "object") return [];
   const ids = Object.keys(promptData).map((k) => {
@@ -47113,7 +47108,7 @@ ${p1}`;
   };
   const tokenDisplayContainer = doc.createElement("div");
   tokenDisplayContainer.className = "st-chatu8-token-display-panel";
-  tokenDisplayContainer.style.cssText = "font-size: 0.85em; color: inherit; opacity: 0.8; font-weight: 600; padding: 4px; display: flex; flex-direction: column; gap: 2px; margin-top: 4px; display: none;";
+  tokenDisplayContainer.style.cssText = "font-size: 0.85em; color: inherit; opacity: 0.8; font-weight: 600; padding: 4px; display: flex; justify-content: space-between; margin-top: 4px; display: none;";
   const positiveTokensSpan = doc.createElement("span");
   positiveTokensSpan.id = "dialog-positive-tokens";
   positiveTokensSpan.textContent = "\u6B63\u9762\u603B\u5360\u7528: \u8BA1\u7B97\u4E2D...";
@@ -47235,15 +47230,13 @@ ${p1}`;
     let processedValue = processCharacterPrompt(input.value);
     processedValue = stripChineseAnnotations(processedValue).replace(/，/g, ",");
     processedValue = processedValue.replace(/\|centers\s*:[^;]+?(?=\s*;|\s*$)/gi, "").replace(/\|[^\s,;]+/g, "");
-    const presetId = extension_settings46[extensionName].yusheid_novelai || "默认";
+    const presetId = extension_settings46[extensionName].yusheid_novelai || "\u9ED8\u8BA4";
     const triggerRes = resolvePromptTriggers(processedValue, presetId, { previewStable: true });
     processedValue = triggerRes.cleanedPrompt;
     let positiveText = "";
     let negativeText = "";
     let charTokens = 0;
     let charNegTokens = 0;
-    let charTags = 0;
-    let charNegTags = 0;
     if (processedValue.includes("Scene Composition")) {
       const parsed = parsePromptStringWithCoordinates(processedValue);
       if (parsed) {
@@ -47254,12 +47247,10 @@ ${p1}`;
           const promptVal = parsed[`Character ${id} Prompt`];
           if (promptVal && promptVal.trim()) {
             charTokens += await calculateNovelAITokens(promptVal);
-            charTags += chCountPromptTags(promptVal);
           }
           const ucVal = parsed[`Character ${id} UC`];
           if (ucVal && ucVal.trim()) {
             charNegTokens += await calculateNovelAITokens(ucVal);
-            charNegTags += chCountPromptTags(ucVal);
           }
         }
       }
@@ -47280,19 +47271,14 @@ ${p1}`;
     const deduplicatedNegative = deduplicateTags(combinedNegative);
     const baseNegativeTokens = await calculateNovelAITokens(deduplicatedNegative);
     const totalNegative = baseNegativeTokens + charNegTokens;
-    const currentPositiveTags = chCountPromptTags(positiveText) + charTags;
-    const currentNegativeTags = chCountPromptTags(negativeText) + charNegTags;
-    const totalPositiveTags = chCountPromptTags(deduplicatedPositive) + charTags;
-    const totalNegativeTags = chCountPromptTags(deduplicatedNegative) + charNegTags;
     const maxTokens = getNovelAIMaxTokens(extension_settings46[extensionName]);
-    const triggerTag = triggerRes.matchedTriggers.length > 0 ? ` [触发器:${triggerRes.effectivePresetLabel}${triggerRes.isRandomHit ? "~随机" : ""}]` : "";
-    positiveTokensSpan.textContent = `正面: 当前 ${currentPositiveTags} tag · ${pos2} token → 含预设 ${totalPositiveTags} tag · ${totalPositive} / ${maxTokens}${triggerTag}`;
-    negativeTokensSpan.textContent = `负面: 当前 ${currentNegativeTags} tag · ${neg2} token → 含预设 ${totalNegativeTags} tag · ${totalNegative}（不计入正面）`;
-    positiveTokensSpan.title = "「当前」只统计输入框里的提示词；「含预设」=当前+固定提示词预设+质量标签(AQT)，已去重。tag=逗号分隔的条数，token=模型分词数。";
-    negativeTokensSpan.title = "负面提示词单独计算，不占正面额度。「含预设」=角色负面+固定负面预设+内置 UCP 负面。";
+    const triggerTag = triggerRes.matchedTriggers.length > 0 ? ` [\u89E6\u53D1\u5668:${triggerRes.effectivePresetLabel}${triggerRes.isRandomHit ? "~\u968F\u673A" : ""}]` : "";
+    positiveTokensSpan.textContent = `\u6B63\u9762: \u5F53\u524D ${pos2} + \u53BB\u91CD\u5408\u5E76\u9884\u8BBE = \u771F\u5B9E\u603B\u8BA1 ${totalPositive} / ${maxTokens}${triggerTag}`;
+    negativeTokensSpan.textContent = `\u8D1F\u9762: \u5F53\u524D ${neg2} + \u53BB\u91CD\u5408\u5E76\u9884\u8BBE = \u771F\u5B9E\u603B\u8BA1 ${totalNegative} / ${maxTokens}`;
     positiveTokensSpan.style.color = totalPositive > maxTokens ? "#ff6b6b" : "inherit";
     negativeTokensSpan.style.color = totalNegative > maxTokens ? "#ff6b6b" : "inherit";
   }
+  ;
   let tokenUpdateTimer;
   function debouncedUpdateDialogTokens() {
     clearTimeout(tokenUpdateTimer);
