@@ -1,16 +1,16 @@
 {
-  "version": "1.2.3",
-  "builtAt": "2026-10-18T14:42:36.658Z",
+  "version": "1.2.4",
+  "builtAt": "2026-12-12T13:35:46.599Z",
   "files": [
     {
       "path": "st-chatu8-compress.js",
-      "bytes": 27445,
-      "sha256": "3198058361ad11b0a787b7a96e948a7e045e421e685fb56de6d13aa82272787e"
+      "bytes": 37882,
+      "sha256": "4e50ec8dea543116cbf91429d78377a44c24f626656e835ef4850d9b869587b1"
     },
     {
       "path": "worker.js",
-      "bytes": 221219,
-      "sha256": "c044195552eb022e9ff47e51f2fd828c6790636ec04b377b4aa88a7af2283e04"
+      "bytes": 221785,
+      "sha256": "d4f677f49dca8a7a9d67cf290f2cdbd53eb293d2bb2ca3ec735f34ac2ac6fbc0"
     },
     {
       "path": "wasm/mozjpeg_enc.wasm",

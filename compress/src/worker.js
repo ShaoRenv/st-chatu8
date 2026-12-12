@@ -275,6 +275,7 @@ async function runCompress(msg) {
         if (keepMetadata) {
           // NAI 的生成参数在 PNG 的 Comment 文本块里；JPEG 没有 tEXt，转写成 EXIF（UserComment +
           // ImageDescription + Software）。JPEG→JPEG 时把原图的 APPn/COM 段原样带过去。
+          var metaOk = false;
           try {
             var metaRes = null;
             if (format === 'png') metaRes = await buildPngMetadataSegments(bytes, 'st-chatu8-compress ' + VERSION);
@@ -282,12 +283,20 @@ async function runCompress(msg) {
               var oldSegs = extractJpegMetadataSegments(bytes);
               metaRes = { segments: oldSegs, fields: oldSegs.length ? ['jpeg-app'] : [] };
             }
+            if (metaRes && metaRes.fields) metaFields = metaRes.fields || [];
             if (metaRes && metaRes.segments && metaRes.segments.length) {
               jpegOut = injectJpegSegments(jpegOut, metaRes.segments);
               metaSegments = metaRes.segments.length;
-              metaFields = metaRes.fields || [];
+              metaOk = true;
+            } else if (format === 'png' && metaRes && metaRes.fields && metaRes.fields.indexOf('Comment') >= 0) {
+              metaFields = metaRes.fields;
             }
-          } catch (_) { /* 元数据搬不过去不影响压缩本身 */ }
+          } catch (err) { metaFields = metaFields || []; }
+          // 保护：源图明确带 NAI 参数（Comment），却一段都没能搬进 JPEG —— 宁可保留原图，
+          // 也不能把带参数的原图替换成一张没参数的 JPEG（用户开了「保留元数据」就等于承诺不丢）。
+          if (format === 'png' && (metaFields || []).indexOf('Comment') >= 0 && !metaOk) {
+            return Object.assign({ ok: false, reason: 'metadata-lost', message: '源图带 NAI 参数但没能写进 JPEG，已保留原图' }, failMeta());
+          }
         }
         jpegBytes = jpegOut.byteLength;
         const pixels = width * height;

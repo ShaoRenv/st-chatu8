@@ -1,4 +1,4 @@
-/*! st-chatu8-compress v1.2.3 | WASM 图像压缩模块（PNG/JPEG/WebP）
+/*! st-chatu8-compress v1.2.4 | WASM 图像压缩模块（PNG/JPEG/WebP）
  * 本地计算，不联网。第三方编码器许可见 THIRD-PARTY-LICENSES.md
  * codecs: oxipng (MIT) / MozJPEG (IJG+BSD-style) / libwebp (BSD-3-Clause)
  */
@@ -5277,6 +5277,7 @@
             }
           }
           if (keepMetadata) {
+            var metaOk = false;
             try {
               var metaRes = null;
               if (format === "png") metaRes = await buildPngMetadataSegments(bytes, "st-chatu8-compress " + VERSION);
@@ -5284,12 +5285,19 @@
                 var oldSegs = extractJpegMetadataSegments(bytes);
                 metaRes = { segments: oldSegs, fields: oldSegs.length ? ["jpeg-app"] : [] };
               }
+              if (metaRes && metaRes.fields) metaFields = metaRes.fields || [];
               if (metaRes && metaRes.segments && metaRes.segments.length) {
                 jpegOut = injectJpegSegments(jpegOut, metaRes.segments);
                 metaSegments = metaRes.segments.length;
-                metaFields = metaRes.fields || [];
+                metaOk = true;
+              } else if (format === "png" && metaRes && metaRes.fields && metaRes.fields.indexOf("Comment") >= 0) {
+                metaFields = metaRes.fields;
               }
-            } catch (_) {
+            } catch (err) {
+              metaFields = metaFields || [];
+            }
+            if (format === "png" && (metaFields || []).indexOf("Comment") >= 0 && !metaOk) {
+              return Object.assign({ ok: false, reason: "metadata-lost", message: "源图带 NAI 参数但没能写进 JPEG，已保留原图" }, failMeta());
             }
           }
           jpegBytes = jpegOut.byteLength;

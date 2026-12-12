@@ -10049,6 +10049,31 @@ function blobToDataURL(blob) {
     reader.readAsDataURL(blob);
   });
 }
+async function chImageInputBytes(input) {
+  try {
+    if (input instanceof Blob) return new Uint8Array(await input.arrayBuffer());
+    if (typeof input === "string") {
+      const m = /^data:([^,]*),/.exec(input);
+      if (m) {
+        if (/;base64/i.test(m[1])) {
+          const raw = input.slice(m[0].length);
+          const bin = atob(raw);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          return u8;
+        }
+        return new TextEncoder().encode(decodeURIComponent(input.slice(m[0].length)));
+      }
+      if (/^https?:/i.test(input)) {
+        const resp = await fetch(input);
+        if (resp.ok) return new Uint8Array(await resp.arrayBuffer());
+      }
+    }
+  } catch (e) {
+    console.warn("[st-chatu8] 读取源图字节失败（元数据无法转写）:", e);
+  }
+  return null;
+}
 async function convertImageToJpeg(input) {
   const img = await loadImage(input);
   const canvas = new OffscreenCanvas(img.width, img.height);
@@ -10059,7 +10084,23 @@ async function convertImageToJpeg(input) {
     quality: 0.98
     // 无损
   });
-  return blobToDataURL(blob);
+  let outBytes = new Uint8Array(await blob.arrayBuffer());
+  // canvas 重编码会把 PNG 文本块（NAI 生成参数）全部丢掉；这里把源图的元数据搬到 JPEG EXIF。
+  try {
+    if (typeof resolveCompressKeepMeta === "function" && resolveCompressKeepMeta() && outBytes.length) {
+      const srcBytes = await chImageInputBytes(input);
+      if (srcBytes && srcBytes.length) {
+        const cmp = await loadCompressModule();
+        if (cmp && typeof cmp.attachMetadata === "function") {
+          const res = await cmp.attachMetadata(outBytes, srcBytes, "st-chatu8-compress");
+          if (res && res.ok && res.bytes && res.bytes.length) outBytes = res.bytes;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("[st-chatu8] 转 JPEG 时元数据转写失败（保留原字节）:", e);
+  }
+  return blobToDataURL(new Blob([outBytes], { type: "image/jpeg" }));
 }
 function loadImage(input) {
   return new Promise((resolve, reject) => {
@@ -100913,38 +100954,128 @@ function chJpgPngSize(u8) {
 function chJpgBuildTextChunk(keyword, text) {
   var enc = new TextEncoder();
   var kw = enc.encode(String(keyword));
-  var body = enc.encode(String(text == null ? "" : text));
-  var dataLen = kw.length + 1 + body.length;
-  var chunk = new Uint8Array(12 + dataLen);
-  var view = new DataView(chunk.buffer);
-  view.setUint32(0, dataLen);
-  chunk.set(enc.encode("tEXt"), 4);
-  chunk.set(kw, 8);
-  chunk[8 + kw.length] = 0;
-  chunk.set(body, 8 + kw.length + 1);
-  view.setUint32(8 + dataLen, chJpgCrc32(chunk.subarray(4, 8 + dataLen)));
-  return chunk;
+  var str = String(text == null ? "" : text);
+  var latin1 = true;
+  for (var i = 0; i < str.length; i++) {
+    var code = str.charCodeAt(i);
+    if (code === 0 || code > 0xff) { latin1 = false; break; }
+  }
+  if (latin1) {
+    var body = new Uint8Array(str.length);
+    for (var j = 0; j < str.length; j++) body[j] = str.charCodeAt(j);
+    var dataLen = kw.length + 1 + body.length;
+    var chunk = new Uint8Array(12 + dataLen);
+    var view = new DataView(chunk.buffer);
+    view.setUint32(0, dataLen);
+    chunk.set(enc.encode("tEXt"), 4);
+    chunk.set(kw, 8);
+    chunk[8 + kw.length] = 0;
+    chunk.set(body, 8 + kw.length + 1);
+    view.setUint32(8 + dataLen, chJpgCrc32(chunk.subarray(4, 8 + dataLen)));
+    return chunk;
+  }
+  // 非 Latin-1：改用 iTXt（UTF-8，未压缩），官方读取器也能认
+  var ubody = enc.encode(str);
+  var iLen = kw.length + 3 + 1 + 1 + ubody.length + 1;
+  var iChunk = new Uint8Array(12 + iLen);
+  var iView = new DataView(iChunk.buffer);
+  iView.setUint32(0, iLen);
+  iChunk.set(enc.encode("iTXt"), 4);
+  iChunk.set(kw, 8);
+  var p = 8 + kw.length;
+  iChunk[p] = 0; p += 1;   // keyword 结束
+  iChunk[p] = 0; p += 1;   // compression flag = 0
+  iChunk[p] = 0; p += 1;   // compression method = 0
+  iChunk[p] = 0; p += 1;   // language tag 空
+  iChunk[p] = 0; p += 1;   // translated keyword 空
+  iChunk.set(ubody, p); p += ubody.length;
+  iView.setUint32(8 + iLen, chJpgCrc32(iChunk.subarray(4, 8 + iLen)));
+  return iChunk;
 }
 
-function chJpgInjectPngTextChunks(pngBytes, chunks) {
-  var u8 = pngBytes instanceof Uint8Array ? pngBytes : new Uint8Array(pngBytes);
-  if (!chunks || !chunks.length) return u8;
+// 读取 PNG 里全部文本块（tEXt/iTXt，按出现顺序）
+function chJpgReadAllPngTexts(u8) {
+  var out = [];
+  if (u8.length < 16) return out;
+  var dec = new TextDecoder("utf-8");
+  var latin = new TextDecoder("latin1");
   var off = 8;
-  var iendStart = -1;
   while (off + 8 <= u8.length) {
     var len = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
     var type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
-    if (type === "IEND") { iendStart = off; break; }
+    if (type === "IEND") break;
+    var data = u8.subarray(off + 8, off + 8 + len);
+    if (type === "tEXt" || type === "iTXt") {
+      var nul = -1;
+      for (var i = 0; i < data.length; i++) { if (data[i] === 0) { nul = i; break; } }
+      if (nul > 0) {
+        var key = latin.decode(data.subarray(0, nul));
+        var text = "";
+        if (type === "tEXt") text = latin.decode(data.subarray(nul + 1));
+        else {
+          var p2 = nul + 3;
+          for (var k = 0; k < 2 && p2 < data.length; k++) { while (p2 < data.length && data[p2] !== 0) p2++; p2++; }
+          text = dec.decode(data.subarray(p2));
+        }
+        out.push({ keyword: key, text: text });
+      }
+    }
     off += 12 + len;
   }
-  if (iendStart < 0) return u8;
+  return out;
+}
+
+// 官方顺序：Title / Description / Software / Source / Generation_time / Comment
+var CH_JPG_NAI_TEXT_ORDER = ["Title", "Description", "Software", "Source", "Generation_time", "Comment"];
+function chJpgOrderTextEntries(entries) {
+  var map = {};
+  for (var i = 0; i < entries.length; i++) map[entries[i].keyword] = entries[i].text;
+  var out = [];
+  for (var j = 0; j < CH_JPG_NAI_TEXT_ORDER.length; j++) {
+    var k = CH_JPG_NAI_TEXT_ORDER[j];
+    if (map[k] != null && String(map[k]).length) out.push({ keyword: k, text: String(map[k]) });
+    delete map[k];
+  }
+  for (var key in map) if (map[key] != null && String(map[key]).length) out.push({ keyword: key, text: String(map[key]) });
+  return out;
+}
+
+// 把文本块插到 IHDR 之后（IDAT 之前），并剔除原有的文本块避免重复
+function chJpgRebuildPngWithTexts(pngBytes, entries) {
+  var u8 = pngBytes instanceof Uint8Array ? pngBytes : new Uint8Array(pngBytes);
+  if (!entries || !entries.length) return u8;
+  var chunks = [];
+  for (var i = 0; i < entries.length; i++) {
+    // 兼容两种入参：{keyword,text} 描述，或已经拼好的 Uint8Array 块
+    if (entries[i] instanceof Uint8Array) chunks.push(entries[i]);
+    else chunks.push(chJpgBuildTextChunk(entries[i].keyword, entries[i].text));
+  }
+  var sigLen = 8;
+  var ihdrLen = -1;
+  var restStart = -1;
+  if (u8.length >= 33) {
+    var len0 = ((u8[8] << 24) | (u8[9] << 16) | (u8[10] << 8) | u8[11]) >>> 0;
+    if (String.fromCharCode(u8[12], u8[13], u8[14], u8[15]) === "IHDR") { ihdrLen = len0 + 12; restStart = sigLen + ihdrLen; }
+  }
+  if (ihdrLen < 0) return u8;
+  var keep = [];
+  var off = restStart;
+  while (off + 8 <= u8.length) {
+    var len = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+    var type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
+    if (type !== "tEXt" && type !== "iTXt" && type !== "zTXt") keep.push(u8.subarray(off, off + 12 + len));
+    if (type === "IEND") break;
+    off += 12 + len;
+  }
   var extra = 0;
-  for (var i = 0; i < chunks.length; i++) extra += chunks[i].length;
-  var out = new Uint8Array(u8.length + extra);
-  out.set(u8.subarray(0, iendStart), 0);
-  var p = iendStart;
-  for (var j = 0; j < chunks.length; j++) { out.set(chunks[j], p); p += chunks[j].length; }
-  out.set(u8.subarray(iendStart), p);
+  for (var a = 0; a < chunks.length; a++) extra += chunks[a].length;
+  var total = restStart + extra;
+  for (var b = 0; b < keep.length; b++) total += keep[b].length;
+  var out = new Uint8Array(total);
+  out.set(u8.subarray(0, restStart), 0);
+  var p = restStart;
+  for (var c = 0; c < chunks.length; c++) { out.set(chunks[c], p); p += chunks[c].length; }
+  for (var d = 0; d < keep.length; d++) { out.set(keep[d], p); p += keep[d].length; }
   return out;
 }
 
@@ -100968,24 +101099,31 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
   }
   var picked = chJpgPickCommentFromCandidates(candidates);
 
-  // 已经是带 NovelAI Comment 的 PNG：不改像素、不改参数，原样输出（只改文件名）
+  // 已经是带 NovelAI Comment 的 PNG：不改像素、不改参数，只把文本块搬到 IDAT 之前
+  // （之前塞在 IDAT 之后，NovelAI 官方读取器读不到，表现为「读不到参数」）。
   if (sourceFormat === "png" && pngTexts && picked.parsed && pngTexts.Comment) {
     var sizeInfo = chJpgPngSize(u8);
+    var existingTexts = chJpgReadAllPngTexts(u8);
+    if (!existingTexts.filter(function (t) { return t.keyword === "Title"; }).length) existingTexts.push({ keyword: "Title", text: "AI generated image" });
+    if (!existingTexts.filter(function (t) { return t.keyword === "Software"; }).length) existingTexts.push({ keyword: "Software", text: "NovelAI" });
+    var fixedBytes = chJpgRebuildPngWithTexts(u8, chJpgOrderTextEntries(existingTexts));
+    var passMeta = {
+      width: sizeInfo.width,
+      height: sizeInfo.height,
+      metadataSource: "png-text",
+      hasComment: true,
+      parsed: picked.parsed,
+      description: pngTexts.Description || "",
+      exifSoftware: pngTexts.Software || "",
+      inputBytes: u8.length,
+      outputBytes: fixedBytes.length,
+      layoutFixed: fixedBytes.length !== u8.length
+    };
     var passthrough = {
-      bytes: u8,
-      blob: new Blob([u8], { type: "image/png" }),
+      bytes: fixedBytes,
+      blob: new Blob([fixedBytes], { type: "image/png" }),
       fileName: chJpgSanitizeFileName(fileName) + ".nai.png",
-      meta: {
-        width: sizeInfo.width,
-        height: sizeInfo.height,
-        metadataSource: "png-text",
-        hasComment: true,
-        parsed: picked.parsed,
-        description: pngTexts.Description || "",
-        exifSoftware: pngTexts.Software || "",
-        inputBytes: u8.length,
-        outputBytes: u8.length
-      }
+      meta: passMeta
     };
     _chJpgLastResult = passthrough;
     return passthrough;
@@ -101019,12 +101157,14 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
   if (!pngBlob) throw new Error("PNG 编码失败");
   var pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
 
-  var chunks = [];
-  if (commentText) chunks.push(chJpgBuildTextChunk("Comment", commentText));
-  if (description) chunks.push(chJpgBuildTextChunk("Description", description));
-  if (sourceFormat === "jpeg" && meta.exif && meta.exif.software && meta.exif.software !== "NovelAI") chunks.push(chJpgBuildTextChunk("Source", meta.exif.software));
-  if (commentText || description) chunks.push(chJpgBuildTextChunk("Software", "NovelAI"));
-  var outBytes = chJpgInjectPngTextChunks(pngBytes, chunks);
+  // 文本块按 NovelAI 官方顺序（Title/Description/Software/Source/Generation_time/Comment）插在 IDAT 之前。
+  var textEntries = [];
+  if (commentText) textEntries.push({ keyword: "Title", text: "AI generated image" });
+  if (description) textEntries.push({ keyword: "Description", text: description });
+  if (commentText || description) textEntries.push({ keyword: "Software", text: "NovelAI" });
+  if (sourceFormat === "jpeg" && meta.exif && meta.exif.source && typeof meta.exif.source === "string" && meta.exif.source.indexOf("NovelAI") === 0) textEntries.push({ keyword: "Source", text: meta.exif.source });
+  if (commentText) textEntries.push({ keyword: "Comment", text: commentText });
+  var outBytes = chJpgRebuildPngWithTexts(pngBytes, chJpgOrderTextEntries(textEntries));
   var result = {
     bytes: outBytes,
     blob: new Blob([outBytes], { type: "image/png" }),
@@ -101105,11 +101245,12 @@ function initJpgToNaiPngUI(settingsModal) {
     }
   });
   if (typeof window !== "undefined") {
-    window.__chatu8JpgToNaiPng = {
+    window.__chatu8ConvertToJpeg = convertImageToJpeg;
+window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
       buildTextChunk: chJpgBuildTextChunk,
-      injectChunks: chJpgInjectPngTextChunks,
+      injectChunks: chJpgRebuildPngWithTexts,
       lastResult: function () { return _chJpgLastResult; },
       extForMime: extensionFromMimeType
     };

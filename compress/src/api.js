@@ -9,9 +9,10 @@
 //   E 极速模式 fast:true（PNG 一律不跑 oxipng）
 
 import { sniffFormat, isAnimated, SUPPORTED_FORMATS, MIME_BY_FORMAT, imageDimensions } from './sniff.js';
+import { attachMetadataToJpeg } from './meta.js';
 import { LEVELS, DEFAULT_LEVEL, normalizeLevel, CODEC_ID, PNG_TO_JPEG_LEVELS } from './codec.js';
 
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 const DEFAULT_BASE_RELATIVE = 'scripts/extensions/third-party/st-chatu8/compress';
 const INIT_TIMEOUT_MS = 120000;
 const COMPRESS_TIMEOUT_MS = 300000;
@@ -577,6 +578,17 @@ async function compress(input, options) {
   }
 }
 
+
+/** 把源图里的 NAI 元数据搬进目标 JPEG 字节（主线程可用；生图落盘转 JPEG 前调用）。 */
+async function attachMetadata(targetBytes, sourceBytes, software) {
+  try {
+    const res = await attachMetadataToJpeg(targetBytes, sourceBytes, software || ('st-chatu8-compress ' + VERSION));
+    return { ok: true, bytes: new Uint8Array(res.bytes), segments: res.segments, fields: res.fields || [] };
+  } catch (e) {
+    return { ok: false, bytes: targetBytes instanceof Uint8Array ? targetBytes : new Uint8Array(targetBytes), message: String((e && e.message) || e) };
+  }
+}
+
 function terminate() {
   failAll('worker terminated');
   state.errors = {};
@@ -589,6 +601,7 @@ const api = {
   load,
   supported,
   compress,
+  attachMetadata,
   terminate,
   levels: LEVELS.slice(),
   defaultLevel: DEFAULT_LEVEL,
