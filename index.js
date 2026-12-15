@@ -101420,6 +101420,7 @@ function initJpgToNaiPngUI(settingsModal) {
   if (typeof window !== "undefined") {
     window.__chatu8ConvertToJpeg = convertImageToJpeg;
 window.__chatu8ExportPrepare = chPrepareExportMedia;
+window.__chatu8Build = "2026-12-15-compress1.2.5";
 window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
