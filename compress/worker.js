@@ -1,4 +1,4 @@
-/*! st-chatu8-compress v1.2.4 | WASM 图像压缩模块（PNG/JPEG/WebP）
+/*! st-chatu8-compress v1.2.5 | WASM 图像压缩模块（PNG/JPEG/WebP）
  * 本地计算，不联网。第三方编码器许可见 THIRD-PARTY-LICENSES.md
  * codecs: oxipng (MIT) / MozJPEG (IJG+BSD-style) / libwebp (BSD-3-Clause)
  */
@@ -5057,7 +5057,7 @@
   }
 
   // src/worker.js
-  var VERSION = "1.2.3";
+  var VERSION = "1.2.5";
   var MSG_TAG = 1;
   var PNG_SKIP_OPTIMISE_RATIO = 0.4;
   var PNG_SKIP_MIN_BYTES_PER_PIXEL = 0.5;
@@ -5339,6 +5339,24 @@
       width = imageData.width;
       height = imageData.height;
       out = await encodeImageData(format, imageData, level);
+      if (keepMetadata && format === "jpeg") {
+        let oldSegs2 = [];
+        let metaOk2 = false;
+        try {
+          oldSegs2 = extractJpegMetadataSegments(bytes);
+          if (oldSegs2.length) {
+            out = injectJpegSegments(out, oldSegs2);
+            metaSegments = oldSegs2.length;
+            metaFields = ["jpeg-app"];
+            metaOk2 = true;
+          }
+        } catch (err) {
+          metaFields = [];
+        }
+        if (oldSegs2.length && !metaOk2) {
+          return Object.assign({ ok: false, reason: "metadata-lost", message: "源 JPEG 带元数据但没能写进压缩结果，已保留原图" }, failMeta());
+        }
+      }
     }
     const after = out.byteLength;
     const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;

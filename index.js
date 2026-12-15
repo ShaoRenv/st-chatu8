@@ -4982,12 +4982,25 @@ async function setItemImg(tag, imgBase64, options = { format: "png" }) {
     await storeReadWrite({ id: uuid, data: imageBuffer });
     const metadata = await getMetadata();
     const entry = metadata[md5];
+    // 生图压缩/转 JPEG 后 data URL 已经是 image/jpeg，但旧代码一律把 format 记成 png，
+    // 导致缓存页/导出把 JPEG 当 PNG 处理。这里按 data URL 的真实 MIME 记录。
+    let detectedFormat = format || (isVideo ? "mp4" : "png");
+    if (!format && !isVideo && typeof imgBase64 === "string") {
+      const mimeMatch = /^data:(image\/[a-z0-9.+-]+)/i.exec(imgBase64);
+      if (mimeMatch) {
+        const sub = mimeMatch[1].toLowerCase();
+        if (sub === "image/jpeg") detectedFormat = "jpeg";
+        else if (sub === "image/png") detectedFormat = "png";
+        else if (sub === "image/webp") detectedFormat = "webp";
+        else if (sub === "image/gif") detectedFormat = "gif";
+      }
+    }
     const newImageEntry = {
       uuid,
       thumbnail_uuid: thumbnailUUID,
       date: newDate,
       isVideo,
-      format: format || (isVideo ? "mp4" : "png"),
+      format: detectedFormat,
       originalUrl: originalUrl || "",
       size: imageBuffer.byteLength,
       thumbnail_size: thumbnailSize,
@@ -9190,7 +9203,9 @@ if (typeof window !== "undefined") {
 //   - "-0.8::tag::" 是 NAI 负权重语法，不算移除标记；
 //   - 后缀如 |centers:C3 原样保留。
 function chApplyMinusTagsToPrompt(promptText) {
-  var text = String(promptText == null ? "" : promptText);
+  var rawText = String(promptText == null ? "" : promptText);
+  // 统一全角逗号/分号（中文 LLM 输出常见），否则 "-tag" 不处于分段开头，既移不出去也进不了 UC。
+  var text = rawText.replace(/\uFF0C/g, ",").replace(/\uFF1B/g, ";");
   var out = { prompt: text, negatives: [], perCharacter: {}, moved: [], movedTotal: 0 };
   if (!text.trim()) return out;
   var isMinusTag = function (tag) {
@@ -9199,7 +9214,7 @@ function chApplyMinusTagsToPrompt(promptText) {
   };
   var splitTags = function (body) {
     var positives = [], negs = [];
-    var pieces = body.split(",");
+    var pieces = body.split(/[,\n]/);
     for (var i = 0; i < pieces.length; i++) {
       var tag = pieces[i].trim();
       if (!tag) continue;
@@ -9210,7 +9225,10 @@ function chApplyMinusTagsToPrompt(promptText) {
     }
     return { positives: positives, negatives: negs };
   };
-  var hasStructured = /(?:^|[;\n])\s*(?:Scene Composition|Character\s+\d+\s+(?:Prompt|UC))\s*:/i.test(text);
+  // 段落之间没有分号、只靠换行分隔时补上分号（Character 1 Prompt / Scene Composition 开头的行）
+  var sectionHead = "(?:Scene Composition|Character\\s+\\d+\\s+(?:Prompt|UC))\\s*[:\uFF1A]";
+  text = text.replace(new RegExp("([^;\\n])[ \\t]*\\n+[ \\t]*(?=" + sectionHead + ")", "gi"), "$1;\n\n");
+  var hasStructured = new RegExp("(?:^|[;\\n])\\s*" + sectionHead, "i").test(text);
   if (!hasStructured) {
     var plain = splitTags(text.replace(/\r?\n/g, ","));
     out.prompt = plain.positives.join(", ");
@@ -9219,7 +9237,7 @@ function chApplyMinusTagsToPrompt(promptText) {
     out.movedTotal = plain.negatives.length;
     return out;
   }
-  var endsWithSemi = /;\s*$/.test(text);
+  var endsWithSemi = /;[ \t]*$/.test(text);
   var rawSegs = text.split(";");
   var segs = [];
   for (var s = 0; s < rawSegs.length; s++) {
@@ -9231,23 +9249,28 @@ function chApplyMinusTagsToPrompt(promptText) {
   var charNegOrder = [];
   for (var k = 0; k < segs.length; k++) {
     var seg = segs[k];
-    var m = seg.raw.match(/^(\s*)(Scene Composition|Character\s+(\d+)\s+Prompt|Character\s+(\d+)\s+UC)\s*:([\s\S]*)$/i);
+    var m = seg.raw.match(/^(\s*)(Scene Composition|Character\s+(\d+)\s+Prompt|Character\s+(\d+)\s+UC)\s*[:\uFF1A]([\s\S]*)$/i);
     if (!m) continue;
     var lead = m[1];
     var head = m[2];
     var body = m[5];
     var id = m[3] || m[4] || "";
-    if (/^Character\s+\d+\s+UC$/i.test(head)) continue;
+    if (/^Character\s+\d+\s+UC$/i.test(head)) {
+      // UC 段也统一成 ASCII 冒号，避免后续解析器认不出来
+      seg.raw = lead + head.replace(/\s+/g, " ") + ": " + body.trim();
+      continue;
+    }
     var centersIdx = body.search(/\|\s*centers\s*:/i);
     var centersPart = "";
     if (centersIdx >= 0) { centersPart = body.slice(centersIdx); body = body.slice(0, centersIdx); }
     var res = splitTags(body);
-    if (!res.negatives.length) continue;
     var newHead = m[3] ? "Character " + id + " Prompt" : head;
     seg.raw = lead + newHead + ": " + res.positives.join(", ") + centersPart;
     if (m[3]) {
-      if (!charNegs[id]) { charNegs[id] = []; charNegOrder.push(id); }
-      for (var n = 0; n < res.negatives.length; n++) charNegs[id].push(res.negatives[n]);
+      if (res.negatives.length) {
+        if (!charNegs[id]) { charNegs[id] = []; charNegOrder.push(id); }
+        for (var n = 0; n < res.negatives.length; n++) charNegs[id].push(res.negatives[n]);
+      }
     } else {
       for (var g = 0; g < res.negatives.length; g++) out.negatives.push(res.negatives[g]);
     }
@@ -9260,7 +9283,7 @@ function chApplyMinusTagsToPrompt(promptText) {
     for (var u = 0; u < segs.length; u++) {
       var um = segs[u].raw.match(ucRe);
       if (um) {
-        var existing = um[2].trim().replace(/[,，]\s*$/, "");
+        var existing = um[2].trim().replace(/[,，]\s*$/, "").replace(/\s*\n\s*/g, ", ");
         segs[u].raw = um[1] + "Character " + cid + " UC: " + (existing ? existing + ", " : "") + negs.join(", ");
         found = true;
         break;

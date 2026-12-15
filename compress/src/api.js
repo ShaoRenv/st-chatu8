@@ -12,7 +12,7 @@ import { sniffFormat, isAnimated, SUPPORTED_FORMATS, MIME_BY_FORMAT, imageDimens
 import { attachMetadataToJpeg } from './meta.js';
 import { LEVELS, DEFAULT_LEVEL, normalizeLevel, CODEC_ID, PNG_TO_JPEG_LEVELS } from './codec.js';
 
-const VERSION = '1.2.4';
+const VERSION = '1.2.5';
 const DEFAULT_BASE_RELATIVE = 'scripts/extensions/third-party/st-chatu8/compress';
 const INIT_TIMEOUT_MS = 120000;
 const COMPRESS_TIMEOUT_MS = 300000;

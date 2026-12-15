@@ -6,7 +6,7 @@ import { sniffFormat, isAnimated, SUPPORTED_FORMATS, MIME_BY_FORMAT, pngHeaderIn
 import { buildPngMetadataSegments, extractJpegMetadataSegments, injectJpegSegments } from './meta.js';
 import { initCodecs, status, errors, optimisePngBytes, encodeImageData, encodeJpegForConversion, jpegConversionQuality, hasTransparentPixels, normalizeLevel, CODEC_ID, LEVELS, DEFAULT_LEVEL, WASM_FILES } from './codec.js';
 
-const VERSION = '1.2.3';
+const VERSION = '1.2.5';
 const MSG_TAG = 1;
 
 // PNG→JPEG 提速阈值（两个条件都满足才跳过 oxipng，保守）：
@@ -341,6 +341,24 @@ async function runCompress(msg) {
     width = imageData.width;
     height = imageData.height;
     out = await encodeImageData(format, imageData, level);
+    // JPEG→JPEG 也必须带走元数据：生成流程里 convertToJpegStorage 会先把 NAI PNG 转成带 EXIF 的 JPEG，
+    // 随后压缩加强再编一次；这里如果不搬，缓存里就只剩一张没有参数的黑箱 JPEG。
+    if (keepMetadata && format === 'jpeg') {
+      let oldSegs = [];
+      let metaOk = false;
+      try {
+        oldSegs = extractJpegMetadataSegments(bytes);
+        if (oldSegs.length) {
+          out = injectJpegSegments(out, oldSegs);
+          metaSegments = oldSegs.length;
+          metaFields = ['jpeg-app'];
+          metaOk = true;
+        }
+      } catch (err) { metaFields = []; }
+      if (oldSegs.length && !metaOk) {
+        return Object.assign({ ok: false, reason: 'metadata-lost', message: '源 JPEG 带元数据但没能写进压缩结果，已保留原图' }, failMeta());
+      }
+    }
   }
 
   const after = out.byteLength;
