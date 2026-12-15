@@ -9131,37 +9131,58 @@ function getSortedCharacterIds(promptData) {
   }).filter((id) => id !== null && promptData[`Character ${id} Prompt`]);
   return Array.from(new Set(ids)).sort((a, b) => a - b);
 }
+// 去掉节边界残留：空白、逗号、分号，以及编辑弹窗序列化出来的字面 "\n"。
+function chNaiTrimSectionBody(raw) {
+  var body = String(raw == null ? "" : raw);
+  var junkEnd = /(?:[ \t\r\n,;]|\\n)+$/;
+  var junkStart = /^(?:[ \t\r\n,;]|\\n)+/;
+  return body.replace(junkStart, "").replace(junkEnd, "");
+}
+// 找出 NovelAI 分角色提示词里的节头（Scene Composition / Character N Prompt / Character N UC）位置。
+// 按节头切分，而不是按 ";" 切分：变量展开文本里可能带全角/半角分号，不能当成分节符。
+function chNaiSectionMatches(text) {
+  var re = /(Scene Composition|Character\s+(\d+)\s+(Prompt|UC))\s*[:：]/gi;
+  var out = [];
+  var m;
+  while ((m = re.exec(text)) !== null) {
+    out.push({ index: m.index, end: m.index + m[0].length, head: m[1], id: m[2] ? parseInt(m[2], 10) : null, kind: m[3] ? m[3].toLowerCase() : "scene" });
+  }
+  return out;
+}
 function parsePromptStringWithCoordinates(promptString) {
-  addLog(`\u89E3\u6790\u573A\u666F\u6784\u56FE\u5B57\u7B26\u4E32: ${promptString}`);
+  addLog(`解析场景构图字符串: ${promptString}`);
   const result = {
     "Scene Composition": ""
   };
   if (!promptString || typeof promptString !== "string") {
     return result;
   }
-  const sceneMatch = promptString.match(/Scene Composition:([\s\S]*?);/i);
-  if (sceneMatch) {
-    result["Scene Composition"] = deduplicateTags(sceneMatch[1].trim());
-  }
-  const promptRegex = /Character\s+(\d+)\s+Prompt:([\s\S]*?)(?:\s*\|\s*centers\s*:\s*([^;]+?))?\s*;/gi;
-  let match;
-  while ((match = promptRegex.exec(promptString)) !== null) {
-    const charId = parseInt(match[1], 10);
-    const promptContent = match[2] ? deduplicateTags(match[2].trim()) : "";
-    result[`Character ${charId} Prompt`] = promptContent;
-    if (match[3]) {
-      const centersStr = match[3].trim();
-      result[`Character ${charId} centers`] = centersStr;
-      result[`Character ${charId} coordinates`] = centersToCoordinates(centersStr);
-    } else if (!result[`Character ${charId} coordinates`]) {
-      result[`Character ${charId} coordinates`] = {};
+  const text = promptString.replace(/\r\n?/g, "\n");
+  const matches = chNaiSectionMatches(text);
+  for (let mi = 0; mi < matches.length; mi++) {
+    const m = matches[mi];
+    const next = matches[mi + 1];
+    let body = chNaiTrimSectionBody(text.slice(m.end, next ? next.index : text.length));
+    if (m.kind === "scene") {
+      result["Scene Composition"] = deduplicateTags(body.trim());
+    } else if (m.kind === "prompt") {
+      let content = body;
+      let centersStr = "";
+      const ci = body.search(/\|\s*centers\s*:/i);
+      if (ci >= 0) {
+        content = body.slice(0, ci);
+        centersStr = chNaiTrimSectionBody(body.slice(ci).replace(/^\|\s*centers\s*:\s*/i, ""));
+      }
+      result["Character " + m.id + " Prompt"] = deduplicateTags(content.trim());
+      if (centersStr) {
+        result["Character " + m.id + " centers"] = centersStr;
+        result["Character " + m.id + " coordinates"] = centersToCoordinates(centersStr);
+      } else if (!result["Character " + m.id + " coordinates"]) {
+        result["Character " + m.id + " coordinates"] = {};
+      }
+    } else if (m.kind === "uc") {
+      result["Character " + m.id + " UC"] = body.trim();
     }
-  }
-  const ucRegex = /Character\s+(\d+)\s+UC:([\s\S]*?);/gi;
-  let ucMatch;
-  while ((ucMatch = ucRegex.exec(promptString)) !== null) {
-    const charId = parseInt(ucMatch[1], 10);
-    result["Character " + charId + " UC"] = ucMatch[2] ? ucMatch[2].trim() : "";
   }
   // -tag 语法：Character N Prompt 里以 - 开头的 tag = 从正面移除，并自动加到同一角色的 Character N UC。
   // 注意："-0.8::tag::" 是负权重语法，不当成移除标记。
@@ -9169,14 +9190,14 @@ function parsePromptStringWithCoordinates(promptString) {
     const charMatch = key.match(/^Character (\d+) Prompt$/);
     if (!charMatch) continue;
     const rawPrompt = String(result[key] || "");
-    if (rawPrompt.indexOf("-") < 0 && rawPrompt.indexOf("\uFF0D") < 0) continue;
+    if (rawPrompt.indexOf("-") < 0 && rawPrompt.indexOf("－") < 0) continue;
     const positives = [];
     const negatives = [];
-    for (const piece of rawPrompt.split(",")) {
+    for (const piece of rawPrompt.split(/[,，]/)) {
       const tag = piece.trim();
       if (!tag) continue;
       const firstChar = tag.charAt(0);
-      if ((firstChar === "-" || firstChar === "\uFF0D") && !/^[-\uFF0D]\d*\.?\d+::/.test(tag)) {
+      if ((firstChar === "-" || firstChar === "－") && !/^[-－]\d*\.?\d+::/.test(tag)) {
         const stripped = tag.slice(1).trim();
         if (stripped) negatives.push(stripped);
       } else {
@@ -9188,9 +9209,9 @@ function parsePromptStringWithCoordinates(promptString) {
     const ucKey = "Character " + charMatch[1] + " UC";
     const existingUc = String(result[ucKey] || "").trim();
     result[ucKey] = existingUc ? existingUc + ", " + negatives.join(", ") : negatives.join(", ");
-    addLog("[\u8D1F\u9762] Character " + charMatch[1] + " Prompt \u91CC\u7684 -tag \u5DF2\u79FB\u5230 UC: " + negatives.join(", "));
+    addLog("[负面] Character " + charMatch[1] + " Prompt 里的 -tag 已移到 UC: " + negatives.join(", "));
   }
-  addLog("\u89E3\u6790\u7ED3\u679C: " + JSON.stringify(result, null, 2));
+  addLog("解析结果: " + JSON.stringify(result, null, 2));
   return result;
 }
 if (typeof window !== "undefined") {
@@ -9202,19 +9223,19 @@ if (typeof window !== "undefined") {
 //   - Scene Composition / 普通单段提示词里的 -tag → 从正面移除并收集到 negatives，生成时追加到负面；
 //   - "-0.8::tag::" 是 NAI 负权重语法，不算移除标记；
 //   - 后缀如 |centers:C3 原样保留。
+// 关键：按节头（Scene Composition / Character N Prompt / Character N UC）切分，不按 ";" 切分。
+// 变量展开文本里可能带 ";" / "；" / "，"（LLM 中文输出常见），不能把它们当成分节符，否则 -tag 会漏迁。
 function chApplyMinusTagsToPrompt(promptText) {
   var rawText = String(promptText == null ? "" : promptText);
-  // 统一全角逗号/分号（中文 LLM 输出常见），否则 "-tag" 不处于分段开头，既移不出去也进不了 UC。
-  var text = rawText.replace(/\uFF0C/g, ",").replace(/\uFF1B/g, ";");
-  var out = { prompt: text, negatives: [], perCharacter: {}, moved: [], movedTotal: 0 };
-  if (!text.trim()) return out;
+  var out = { prompt: rawText, negatives: [], perCharacter: {}, moved: [], movedTotal: 0 };
+  if (!rawText.trim()) return out;
   var isMinusTag = function (tag) {
     var first = tag.charAt(0);
-    return (first === "-" || first === "\uFF0D") && !/^[-\uFF0D]\d*\.?\d+::/.test(tag);
+    return (first === "-" || first === "－") && !/^[-－]\d*\.?\d+::/.test(tag);
   };
   var splitTags = function (body) {
     var positives = [], negs = [];
-    var pieces = body.split(/[,\n]/);
+    var pieces = String(body || "").split(/[,，;；\n]/);
     for (var i = 0; i < pieces.length; i++) {
       var tag = pieces[i].trim();
       if (!tag) continue;
@@ -9225,84 +9246,91 @@ function chApplyMinusTagsToPrompt(promptText) {
     }
     return { positives: positives, negatives: negs };
   };
-  // 段落之间没有分号、只靠换行分隔时补上分号（Character 1 Prompt / Scene Composition 开头的行）
-  var sectionHead = "(?:Scene Composition|Character\\s+\\d+\\s+(?:Prompt|UC))\\s*[:\uFF1A]";
-  text = text.replace(new RegExp("([^;\\n])[ \\t]*\\n+[ \\t]*(?=" + sectionHead + ")", "gi"), "$1;\n\n");
-  var hasStructured = new RegExp("(?:^|[;\\n])\\s*" + sectionHead, "i").test(text);
-  if (!hasStructured) {
-    var plain = splitTags(text.replace(/\r?\n/g, ","));
+  var matches = chNaiSectionMatches(rawText);
+  if (!matches.length) {
+    var plain = splitTags(rawText.replace(/\r?\n/g, ","));
     out.prompt = plain.positives.join(", ");
     out.negatives = plain.negatives;
     out.moved = plain.negatives.slice();
     out.movedTotal = plain.negatives.length;
     return out;
   }
-  var endsWithSemi = /;[ \t]*$/.test(text);
-  var rawSegs = text.split(";");
-  var segs = [];
-  for (var s = 0; s < rawSegs.length; s++) {
-    var raw = rawSegs[s];
-    if (s === rawSegs.length - 1 && !raw.trim()) continue;
-    segs.push({ raw: raw });
+  var endsWithSemi = /;[ \t]*$/.test(rawText);
+  var stripTrailSemi = function (raw) {
+    return chNaiTrimSectionBody(raw);
+  };
+  var sections = [];
+  for (var k = 0; k < matches.length; k++) {
+    var m = matches[k];
+    var next = matches[k + 1];
+    var rawBody = rawText.slice(m.end, next ? next.index : rawText.length);
+    sections.push({ kind: m.kind, id: m.id, body: stripTrailSemi(rawBody) });
+  }
+  var pre = rawText.slice(0, matches[0].index);
+  var preText = "";
+  if (pre && pre.trim()) {
+    var preRes = splitTags(stripTrailSemi(pre));
+    preText = preRes.positives.join(", ");
+    for (var pn = 0; pn < preRes.negatives.length; pn++) out.negatives.push(preRes.negatives[pn]);
   }
   var charNegs = {};
   var charNegOrder = [];
-  for (var k = 0; k < segs.length; k++) {
-    var seg = segs[k];
-    var m = seg.raw.match(/^(\s*)(Scene Composition|Character\s+(\d+)\s+Prompt|Character\s+(\d+)\s+UC)\s*[:\uFF1A]([\s\S]*)$/i);
-    if (!m) continue;
-    var lead = m[1];
-    var head = m[2];
-    var body = m[5];
-    var id = m[3] || m[4] || "";
-    if (/^Character\s+\d+\s+UC$/i.test(head)) {
-      // UC 段也统一成 ASCII 冒号，避免后续解析器认不出来
-      seg.raw = lead + head.replace(/\s+/g, " ") + ": " + body.trim();
+  for (var s = 0; s < sections.length; s++) {
+    var sec = sections[s];
+    if (sec.kind === "uc") {
+      sec.body = sec.body.trim();
       continue;
     }
-    var centersIdx = body.search(/\|\s*centers\s*:/i);
+    var bodyText = sec.body;
     var centersPart = "";
-    if (centersIdx >= 0) { centersPart = body.slice(centersIdx); body = body.slice(0, centersIdx); }
-    var res = splitTags(body);
-    var newHead = m[3] ? "Character " + id + " Prompt" : head;
-    seg.raw = lead + newHead + ": " + res.positives.join(", ") + centersPart;
-    if (m[3]) {
+    if (sec.kind === "prompt") {
+      var ci = bodyText.search(/\|\s*centers\s*:/i);
+      if (ci >= 0) {
+        centersPart = bodyText.slice(ci).replace(/[;\s]+$/, "");
+        bodyText = bodyText.slice(0, ci);
+      }
+    }
+    var res = splitTags(bodyText);
+    if (sec.kind === "prompt") {
+      sec.body = res.positives.join(", ") + centersPart;
       if (res.negatives.length) {
-        if (!charNegs[id]) { charNegs[id] = []; charNegOrder.push(id); }
-        for (var n = 0; n < res.negatives.length; n++) charNegs[id].push(res.negatives[n]);
+        if (!charNegs[sec.id]) { charNegs[sec.id] = []; charNegOrder.push(sec.id); }
+        for (var n = 0; n < res.negatives.length; n++) charNegs[sec.id].push(res.negatives[n]);
       }
     } else {
+      sec.body = res.positives.join(", ");
       for (var g = 0; g < res.negatives.length; g++) out.negatives.push(res.negatives[g]);
     }
   }
   for (var oi = 0; oi < charNegOrder.length; oi++) {
     var cid = charNegOrder[oi];
     var negs = charNegs[cid];
-    var ucRe = new RegExp("^(\\s*)Character\\s+" + cid + "\\s+UC\\s*:([\\s\\S]*)$", "i");
-    var found = false;
-    for (var u = 0; u < segs.length; u++) {
-      var um = segs[u].raw.match(ucRe);
-      if (um) {
-        var existing = um[2].trim().replace(/[,，]\s*$/, "").replace(/\s*\n\s*/g, ", ");
-        segs[u].raw = um[1] + "Character " + cid + " UC: " + (existing ? existing + ", " : "") + negs.join(", ");
-        found = true;
-        break;
-      }
+    var ucSec = null;
+    for (var u = 0; u < sections.length; u++) {
+      if (sections[u].kind === "uc" && String(sections[u].id) === String(cid)) { ucSec = sections[u]; break; }
     }
-    if (!found) {
-      var promptRe = new RegExp("^\\s*Character\\s+" + cid + "\\s+Prompt\\s*:", "i");
+    if (ucSec) {
+      var existing = String(ucSec.body || "").trim().replace(/[,，]\s*$/, "");
+      ucSec.body = existing ? existing + ", " + negs.join(", ") : negs.join(", ");
+    } else {
+      var ucNew = { kind: "uc", id: cid, body: negs.join(", ") };
       var insertAt = -1;
-      for (var p = 0; p < segs.length; p++) { if (promptRe.test(segs[p].raw)) { insertAt = p; break; } }
-      var ucSeg = { raw: "\n\nCharacter " + cid + " UC: " + negs.join(", ") };
-      if (insertAt >= 0) segs.splice(insertAt + 1, 0, ucSeg);
-      else segs.push(ucSeg);
+      for (var p = 0; p < sections.length; p++) {
+        if (sections[p].kind === "prompt" && String(sections[p].id) === String(cid)) { insertAt = p + 1; break; }
+      }
+      if (insertAt >= 0) sections.splice(insertAt, 0, ucNew);
+      else sections.push(ucNew);
     }
     out.perCharacter[cid] = negs.slice();
     for (var mn = 0; mn < negs.length; mn++) out.moved.push("Character " + cid + " UC: " + negs[mn]);
   }
   for (var gg = 0; gg < out.negatives.length; gg++) out.moved.push("全局负面: " + out.negatives[gg]);
   out.movedTotal = out.moved.length;
-  var rebuilt = segs.map(function (x) { return x.raw; }).join(";");
+  var rebuilt = sections.map(function (sec) {
+    var head = sec.kind === "scene" ? "Scene Composition" : sec.kind === "prompt" ? "Character " + sec.id + " Prompt" : "Character " + sec.id + " UC";
+    return head + ": " + sec.body;
+  }).join("; ");
+  if (preText) rebuilt = preText + "; " + rebuilt;
   if (endsWithSemi) rebuilt += ";";
   out.prompt = rebuilt;
   return out;
@@ -9310,7 +9338,6 @@ function chApplyMinusTagsToPrompt(promptText) {
 if (typeof window !== "undefined") {
   window.__chatu8ApplyMinusTagsDebug = chApplyMinusTagsToPrompt;
 }
-
 
 function centersToCoordinates(centers) {
   if (!centers || typeof centers !== "string") return {};
@@ -101092,23 +101119,33 @@ function chJpgSniffFormat(u8) {
   if (u8.length >= 3 && u8[0] === 255 && u8[1] === 216) return "jpeg";
   return "unknown";
 }
-// 读 PNG 的 tEXt 文本块（NovelAI 用的就是 tEXt；压缩类型这里不处理）
+// 读 PNG 的文本块：tEXt（Latin-1）与 iTXt（UTF-8，未压缩）。NovelAI 官方两种都认。
 function chJpgReadPngTextChunks(u8) {
   var out = {};
   if (u8.length < 16) return out;
   var off = 8;
-  var decoder = new TextDecoder("utf-8");
+  var utf8 = new TextDecoder("utf-8");
+  var latin1 = new TextDecoder("latin1");
   while (off + 8 <= u8.length) {
     var len = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
     var type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
     if (type === "IEND") break;
-    if (type === "tEXt") {
+    if (type === "tEXt" || type === "iTXt") {
       var data = u8.subarray(off + 8, off + 8 + len);
       var nul = -1;
       for (var i = 0; i < data.length; i++) { if (data[i] === 0) { nul = i; break; } }
       if (nul > 0) {
-        var key = decoder.decode(data.subarray(0, nul));
-        out[key] = decoder.decode(data.subarray(nul + 1));
+        var key = latin1.decode(data.subarray(0, nul));
+        if (type === "tEXt") {
+          out[key] = latin1.decode(data.subarray(nul + 1));
+        } else {
+          var flag = data[nul + 1] || 0;
+          if (!flag) {
+            var p = nul + 3;
+            for (var k = 0; k < 2 && p < data.length; k++) { while (p < data.length && data[p] !== 0) p++; p++; }
+            out[key] = utf8.decode(data.subarray(p));
+          }
+        }
       }
     }
     off += 12 + len;
@@ -101149,7 +101186,7 @@ function chJpgBuildTextChunk(keyword, text) {
   }
   // 非 Latin-1：改用 iTXt（UTF-8，未压缩），官方读取器也能认
   var ubody = enc.encode(str);
-  var iLen = kw.length + 3 + 1 + 1 + ubody.length + 1;
+  var iLen = kw.length + 5 + ubody.length;
   var iChunk = new Uint8Array(12 + iLen);
   var iView = new DataView(iChunk.buffer);
   iView.setUint32(0, iLen);
@@ -101256,6 +101293,19 @@ function chJpgSanitizeFileName(name) {
   return String(name || "image").replace(/\.[^.\/\\]+$/, "").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120) || "image";
 }
 
+// NovelAI 官方 Source 字段 = model_name + " " + model_hash（例如 "NovelAI Diffusion V4.5 4BDE2A90"）。
+// NovelAI 网页导入要读 Source；缺了它会把整张图判成「读不到参数」。旧缓存 EXIF 里没有 Source，但 Comment 里有 model_name/model_hash。
+function chJpgDeriveNaiSource(parsed, exifSource) {
+  if (exifSource && typeof exifSource === "string" && /NovelAI/i.test(exifSource)) return exifSource;
+  if (parsed && typeof parsed === "object") {
+    var name = parsed.model_name || parsed.modelName || "";
+    var hash = parsed.model_hash || parsed.modelHash || "";
+    if (name && /NovelAI/i.test(String(name))) return String(name) + (hash ? " " + String(hash) : "");
+    if (name) return String(name) + (hash ? " " + String(hash) : "");
+  }
+  return "NovelAI Diffusion";
+}
+
 async function chJpgToNaiPngConvert(bytes, fileName) {
   var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   var sourceFormat = chJpgSniffFormat(u8);
@@ -101279,6 +101329,11 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
     var existingTexts = chJpgReadAllPngTexts(u8);
     if (!existingTexts.filter(function (t) { return t.keyword === "Title"; }).length) existingTexts.push({ keyword: "Title", text: "AI generated image" });
     if (!existingTexts.filter(function (t) { return t.keyword === "Software"; }).length) existingTexts.push({ keyword: "Software", text: "NovelAI" });
+    var passSource = chJpgDeriveNaiSource(picked.parsed, pngTexts.Source);
+    var passSourceIdx = -1;
+    for (var psi = 0; psi < existingTexts.length; psi++) if (existingTexts[psi].keyword === "Source") { passSourceIdx = psi; break; }
+    if (passSourceIdx < 0) existingTexts.push({ keyword: "Source", text: passSource });
+    else if (!/NovelAI/i.test(String(existingTexts[passSourceIdx].text || ""))) existingTexts[passSourceIdx].text = passSource;
     var fixedBytes = chJpgRebuildPngWithTexts(u8, chJpgOrderTextEntries(existingTexts));
     var passMeta = {
       width: sizeInfo.width,
@@ -101286,6 +101341,7 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
       metadataSource: "png-text",
       hasComment: true,
       parsed: picked.parsed,
+      source: passSource,
       description: pngTexts.Description || "",
       exifSoftware: pngTexts.Software || "",
       inputBytes: u8.length,
@@ -101331,11 +101387,13 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
   var pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
 
   // 文本块按 NovelAI 官方顺序（Title/Description/Software/Source/Generation_time/Comment）插在 IDAT 之前。
+  var sourceText = "";
+  if (commentText && picked.parsed) sourceText = chJpgDeriveNaiSource(picked.parsed, meta && meta.exif ? meta.exif.source : "");
   var textEntries = [];
   if (commentText) textEntries.push({ keyword: "Title", text: "AI generated image" });
   if (description) textEntries.push({ keyword: "Description", text: description });
   if (commentText || description) textEntries.push({ keyword: "Software", text: "NovelAI" });
-  if (sourceFormat === "jpeg" && meta.exif && meta.exif.source && typeof meta.exif.source === "string" && meta.exif.source.indexOf("NovelAI") === 0) textEntries.push({ keyword: "Source", text: meta.exif.source });
+  if (sourceText) textEntries.push({ keyword: "Source", text: sourceText });
   if (commentText) textEntries.push({ keyword: "Comment", text: commentText });
   var outBytes = chJpgRebuildPngWithTexts(pngBytes, chJpgOrderTextEntries(textEntries));
   var result = {
@@ -101348,6 +101406,7 @@ async function chJpgToNaiPngConvert(bytes, fileName) {
       metadataSource: metadataSource,
       hasComment: !!commentText,
       parsed: picked.parsed,
+      source: sourceText,
       description: description,
       exifSoftware: meta.exif ? meta.exif.software : (pngTexts ? (pngTexts.Software || "") : ""),
       inputBytes: u8.length,
@@ -101420,7 +101479,7 @@ function initJpgToNaiPngUI(settingsModal) {
   if (typeof window !== "undefined") {
     window.__chatu8ConvertToJpeg = convertImageToJpeg;
 window.__chatu8ExportPrepare = chPrepareExportMedia;
-window.__chatu8Build = "2026-12-15-compress1.2.5";
+window.__chatu8Build = "2026-12-16-compress1.2.5";
 window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
