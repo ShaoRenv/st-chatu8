@@ -4022,6 +4022,38 @@ function detectMimeFromBuffer(buffer, isVideo = false) {
   }
   return isVideo ? "video/mp4" : "image/png";
 }
+
+// 导出图片前的格式整理：
+// - JPEG 且 EXIF 里有 NAI 参数（UserComment/Comment JSON）→ 重编码成带 Comment 文本块的真 PNG，
+//   这样 NovelAI 能直接读参数，也不会再出现「JPEG 改名成 .png」；
+// - 没有参数的 JPEG → 老老实实 .jpg；
+// - PNG / WebP / GIF / 视频 → 原样，按内容给后缀。
+async function chPrepareExportMedia(blob, options) {
+  var opt = options || {};
+  if (!blob) return { blob: blob, ext: opt.isVideo ? "mp4" : "png", converted: false };
+  if (opt.isVideo) return { blob: blob, ext: "mp4", converted: false };
+  try {
+    var buf = new Uint8Array(await blob.arrayBuffer());
+    var mime = detectMimeFromBuffer(buf, false);
+    if (mime === "image/jpeg") {
+      var keepMeta = typeof resolveCompressKeepMeta === "function" ? resolveCompressKeepMeta() : true;
+      if (keepMeta && typeof chJpgToNaiPngConvert === "function") {
+        try {
+          var conv = await chJpgToNaiPngConvert(buf, "export");
+          if (conv && conv.meta && conv.meta.hasComment && conv.bytes) {
+            return { blob: new Blob([conv.bytes], { type: "image/png" }), ext: "png", converted: true, naiParams: true };
+          }
+        } catch (eConv) {
+          console.warn("[st-chatu8] 导出时元数据转 PNG 失败，按原 JPEG 导出:", eConv);
+        }
+      }
+      return { blob: new Blob([buf], { type: "image/jpeg" }), ext: "jpg", converted: false };
+    }
+    return { blob: new Blob([buf], { type: mime }), ext: extensionFromMimeType(mime), converted: false };
+  } catch (e) {
+    return { blob: blob, ext: extensionFromMimeType(blob.type), converted: false };
+  }
+}
 function extensionFromMimeType(mimeType, isVideo = false) {
   const mime = String(mimeType || "").toLowerCase();
   if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
@@ -5389,7 +5421,8 @@ async function getItemBlob(tag, index = null) {
     const imageData = await storeReadOnly(uuid);
     if (imageData && imageData.data) {
       const isVideo = imageEntry.isVideo || false;
-      const mimeType = imageEntry.format ? formatToMimeType(imageEntry.format, isVideo) : detectMimeFromBuffer(imageData.data, isVideo);
+      // 压缩后字节可能已经从 PNG 变成 JPEG，entry.format 未必跟着更新；以字节为准
+      const mimeType = detectMimeFromBuffer(imageData.data, isVideo) || (imageEntry.format ? formatToMimeType(imageEntry.format, isVideo) : "image/png");
       return new Blob([imageData.data], { type: mimeType });
     }
   }
@@ -9150,6 +9183,111 @@ function parsePromptStringWithCoordinates(promptString) {
 if (typeof window !== "undefined") {
   window.__chatu8ParsePromptDebug = parsePromptStringWithCoordinates;
 }
+
+// -tag 语法（文本级版，独立于分角色解析）：
+//   - Character N Prompt 里以 - 开头的 tag → 从正面移除，追加到同一角色的 Character N UC 段（没有就新建）；
+//   - Scene Composition / 普通单段提示词里的 -tag → 从正面移除并收集到 negatives，生成时追加到负面；
+//   - "-0.8::tag::" 是 NAI 负权重语法，不算移除标记；
+//   - 后缀如 |centers:C3 原样保留。
+function chApplyMinusTagsToPrompt(promptText) {
+  var text = String(promptText == null ? "" : promptText);
+  var out = { prompt: text, negatives: [], perCharacter: {}, moved: [], movedTotal: 0 };
+  if (!text.trim()) return out;
+  var isMinusTag = function (tag) {
+    var first = tag.charAt(0);
+    return (first === "-" || first === "\uFF0D") && !/^[-\uFF0D]\d*\.?\d+::/.test(tag);
+  };
+  var splitTags = function (body) {
+    var positives = [], negs = [];
+    var pieces = body.split(",");
+    for (var i = 0; i < pieces.length; i++) {
+      var tag = pieces[i].trim();
+      if (!tag) continue;
+      if (isMinusTag(tag)) {
+        var stripped = tag.slice(1).trim();
+        if (stripped) negs.push(stripped);
+      } else positives.push(tag);
+    }
+    return { positives: positives, negatives: negs };
+  };
+  var hasStructured = /(?:^|[;\n])\s*(?:Scene Composition|Character\s+\d+\s+(?:Prompt|UC))\s*:/i.test(text);
+  if (!hasStructured) {
+    var plain = splitTags(text.replace(/\r?\n/g, ","));
+    out.prompt = plain.positives.join(", ");
+    out.negatives = plain.negatives;
+    out.moved = plain.negatives.slice();
+    out.movedTotal = plain.negatives.length;
+    return out;
+  }
+  var endsWithSemi = /;\s*$/.test(text);
+  var rawSegs = text.split(";");
+  var segs = [];
+  for (var s = 0; s < rawSegs.length; s++) {
+    var raw = rawSegs[s];
+    if (s === rawSegs.length - 1 && !raw.trim()) continue;
+    segs.push({ raw: raw });
+  }
+  var charNegs = {};
+  var charNegOrder = [];
+  for (var k = 0; k < segs.length; k++) {
+    var seg = segs[k];
+    var m = seg.raw.match(/^(\s*)(Scene Composition|Character\s+(\d+)\s+Prompt|Character\s+(\d+)\s+UC)\s*:([\s\S]*)$/i);
+    if (!m) continue;
+    var lead = m[1];
+    var head = m[2];
+    var body = m[5];
+    var id = m[3] || m[4] || "";
+    if (/^Character\s+\d+\s+UC$/i.test(head)) continue;
+    var centersIdx = body.search(/\|\s*centers\s*:/i);
+    var centersPart = "";
+    if (centersIdx >= 0) { centersPart = body.slice(centersIdx); body = body.slice(0, centersIdx); }
+    var res = splitTags(body);
+    if (!res.negatives.length) continue;
+    var newHead = m[3] ? "Character " + id + " Prompt" : head;
+    seg.raw = lead + newHead + ": " + res.positives.join(", ") + centersPart;
+    if (m[3]) {
+      if (!charNegs[id]) { charNegs[id] = []; charNegOrder.push(id); }
+      for (var n = 0; n < res.negatives.length; n++) charNegs[id].push(res.negatives[n]);
+    } else {
+      for (var g = 0; g < res.negatives.length; g++) out.negatives.push(res.negatives[g]);
+    }
+  }
+  for (var oi = 0; oi < charNegOrder.length; oi++) {
+    var cid = charNegOrder[oi];
+    var negs = charNegs[cid];
+    var ucRe = new RegExp("^(\\s*)Character\\s+" + cid + "\\s+UC\\s*:([\\s\\S]*)$", "i");
+    var found = false;
+    for (var u = 0; u < segs.length; u++) {
+      var um = segs[u].raw.match(ucRe);
+      if (um) {
+        var existing = um[2].trim().replace(/[,，]\s*$/, "");
+        segs[u].raw = um[1] + "Character " + cid + " UC: " + (existing ? existing + ", " : "") + negs.join(", ");
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      var promptRe = new RegExp("^\\s*Character\\s+" + cid + "\\s+Prompt\\s*:", "i");
+      var insertAt = -1;
+      for (var p = 0; p < segs.length; p++) { if (promptRe.test(segs[p].raw)) { insertAt = p; break; } }
+      var ucSeg = { raw: "\n\nCharacter " + cid + " UC: " + negs.join(", ") };
+      if (insertAt >= 0) segs.splice(insertAt + 1, 0, ucSeg);
+      else segs.push(ucSeg);
+    }
+    out.perCharacter[cid] = negs.slice();
+    for (var mn = 0; mn < negs.length; mn++) out.moved.push("Character " + cid + " UC: " + negs[mn]);
+  }
+  for (var gg = 0; gg < out.negatives.length; gg++) out.moved.push("全局负面: " + out.negatives[gg]);
+  out.movedTotal = out.moved.length;
+  var rebuilt = segs.map(function (x) { return x.raw; }).join(";");
+  if (endsWithSemi) rebuilt += ";";
+  out.prompt = rebuilt;
+  return out;
+}
+if (typeof window !== "undefined") {
+  window.__chatu8ApplyMinusTagsDebug = chApplyMinusTagsToPrompt;
+}
+
 
 function centersToCoordinates(centers) {
   if (!centers || typeof centers !== "string") return {};
@@ -58157,9 +58295,9 @@ function showImagePreview(img, button, autoFullscreen = false) {
       const blob = await getItemBlob(currentTag, currentIndex);
       if (blob) {
         const mediaInfo = mediaInfos[currentIndex];
-        const ext = mediaInfo && mediaInfo.isVideo ? "mp4" : extensionFromMimeType(blob.type);
-        const filename = `${currentTag.replace(/[^a-z0-9]/gi, "_").substring(0, 50)}-${currentIndex}.${ext}`;
-        await downloadBlob(blob, filename);
+        const prepared = await chPrepareExportMedia(blob, { isVideo: !!(mediaInfo && mediaInfo.isVideo) });
+        const filename = `${currentTag.replace(/[^a-z0-9]/gi, "_").substring(0, 50)}-${currentIndex}.${prepared.ext}`;
+        await downloadBlob(prepared.blob, filename);
       } else {
         toastr.error("\u65E0\u6CD5\u52A0\u8F7D\u56FE\u7247\u6570\u636E\u8FDB\u884C\u4E0B\u8F7D\u3002");
         console.error("Failed to get image blob for download.");
@@ -89584,6 +89722,12 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
   });
   promptForGeneration = _nai_trigger_res.cleanedPrompt;
   addLog(`\u7528\u4E8E\u751F\u6210\u7684Tag: ${promptForGeneration}`);
+  // -tag 语法：分角色/普通模式统一在这里迁移（Character N Prompt → Character N UC；单段/场景 → 负面）
+  var _chMinusRes = typeof chApplyMinusTagsToPrompt === "function" ? chApplyMinusTagsToPrompt(promptForGeneration) : null;
+  if (_chMinusRes && _chMinusRes.movedTotal > 0) {
+    promptForGeneration = _chMinusRes.prompt;
+    addLog(`[\u8D1F\u9762] -tag \u5DF2\u8FC1\u79FB: ${_chMinusRes.moved.join("\uFF1B")}`);
+  }
   let Divide_roles = false;
   const modelMode = extension_settings65[extensionName].novelaimode || "";
   if (promptForGeneration.includes("Scene Composition") && (modelMode.includes("nai-diffusion-4") || modelMode.includes("nai-diffusion-5"))) {
@@ -89728,6 +89872,11 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
     }
   }
   let negative_prompt = await fumian(_nai_preset.negativePrompt, UCP_novelai);
+  if (_chMinusRes && _chMinusRes.negatives && _chMinusRes.negatives.length) {
+    const _chMinusExtra = _chMinusRes.negatives.join(", ");
+    negative_prompt = negative_prompt ? negative_prompt + ", " + _chMinusExtra : _chMinusExtra;
+    addLog(`[\u8D1F\u9762] -tag \u5DF2\u8FFD\u52A0\u5230\u8D1F\u9762: ${_chMinusExtra}`);
+  }
   if (!Divide_roles && window.collectedCharacterNegatives) {
     const characterNegatives = window.collectedCharacterNegatives.trim();
     if (characterNegatives) {
@@ -97346,11 +97495,11 @@ function showCacheImagePreview(initialUUID) {
       blob = await getImageBlobByUUID(uuid);
     }
     if (blob) {
-      const url = URL.createObjectURL(blob);
+      const prepared = await chPrepareExportMedia(blob, { isVideo: isVideo });
+      const url = URL.createObjectURL(prepared.blob);
       const link = doc.createElement("a");
       link.href = url;
-      const ext = isVideo ? "mp4" : extensionFromMimeType(blob.type);
-      link.download = `${uuid}.${ext}`;
+      link.download = `${uuid}.${prepared.ext}`;
       doc.body.appendChild(link);
       link.click();
       doc.body.removeChild(link);
@@ -98548,6 +98697,7 @@ async function compressCachedImages(options = {}) {
             from: mime,
             to: result.mime || mime
           };
+          if (result.outputFormat) entry.format = result.outputFormat;
           metadataDirty = true;
         }
         compressTask.savedBytes += before - after;
@@ -98869,8 +99019,8 @@ function initImageCache(settingsModal) {
             blob = await getImageBlobByUUID(uuid);
           }
           if (blob && blob.size > 0) {
-            const ext = isVideo ? "mp4" : extensionFromMimeType(blob.type);
-            zip.file(`${uuid}.${ext}`, blob);
+            const prepared = await chPrepareExportMedia(blob, { isVideo: isVideo });
+            zip.file(`${uuid}.${prepared.ext}`, prepared.blob);
             successCount++;
           } else {
             failCount++;
@@ -101246,6 +101396,7 @@ function initJpgToNaiPngUI(settingsModal) {
   });
   if (typeof window !== "undefined") {
     window.__chatu8ConvertToJpeg = convertImageToJpeg;
+window.__chatu8ExportPrepare = chPrepareExportMedia;
 window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
