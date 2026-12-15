@@ -9138,6 +9138,41 @@ function chNaiTrimSectionBody(raw) {
   var junkStart = /^(?:[ \t\r\n,;]|\\n)+/;
   return body.replace(junkStart, "").replace(junkEnd, "");
 }
+// 把 Character N Prompt 里以 - 开头的 tag 挪到同一角色 Character N UC（构造请求体前的最后一道兜底）。
+function chSplitMinusTagsFromPrompt(rawPrompt) {
+  var positives = [], negatives = [];
+  var pieces = String(rawPrompt == null ? "" : rawPrompt).split(/[,，\n]/);
+  for (var i = 0; i < pieces.length; i++) {
+    var tag = pieces[i].trim();
+    if (!tag) continue;
+    var first = tag.charAt(0);
+    if ((first === "-" || first === "－") && !/^[-－]\d*\.?\d+::/.test(tag)) {
+      var stripped = tag.slice(1).trim();
+      if (stripped) negatives.push(stripped);
+    } else positives.push(tag);
+  }
+  return { positives: positives, negatives: negatives };
+}
+function chNormalizeCharacterMinusTags(promptData) {
+  if (!promptData || typeof promptData !== "object") return promptData;
+  var ids = [];
+  for (var key in promptData) {
+    var m = String(key).match(/^Character\s+(\d+)\s+Prompt$/i);
+    if (m && ids.indexOf(m[1]) < 0) ids.push(m[1]);
+  }
+  for (var i = 0; i < ids.length; i++) {
+    var pKey = "Character " + ids[i] + " Prompt";
+    var uKey = "Character " + ids[i] + " UC";
+    var split = chSplitMinusTagsFromPrompt(promptData[pKey]);
+    if (!split.negatives.length) continue;
+    promptData[pKey] = split.positives.join(", ");
+    var oldUc = String(promptData[uKey] || "").trim();
+    promptData[uKey] = oldUc ? oldUc + ", " + split.negatives.join(", ") : split.negatives.join(", ");
+    addLog("[负面] 兜底迁移 Character " + ids[i] + " Prompt 的 -tag → UC: " + split.negatives.join(", "));
+  }
+  return promptData;
+}
+
 // 找出 NovelAI 分角色提示词里的节头（Scene Composition / Character N Prompt / Character N UC）位置。
 // 按节头切分，而不是按 ";" 切分：变量展开文本里可能带全角/半角分号，不能当成分节符。
 function chNaiSectionMatches(text) {
@@ -9337,6 +9372,7 @@ function chApplyMinusTagsToPrompt(promptText) {
 }
 if (typeof window !== "undefined") {
   window.__chatu8ApplyMinusTagsDebug = chApplyMinusTagsToPrompt;
+  window.__chatu8NormalizeCharMinusDebug = chNormalizeCharacterMinusTags;
 }
 
 function centersToCoordinates(centers) {
@@ -89982,6 +90018,7 @@ async function generateNovelAIImage({ prompt: link, width: Xwidth, height: Xheig
   };
   if (extension_settings65[extensionName].novelaimode !== "nai-diffusion-3") {
     if (Divide_roles) {
+      chNormalizeCharacterMinusTags(prompt_data);
       const charIds = getSortedCharacterIds(prompt_data);
       for (const i of charIds) {
         if (prompt_data[`Character ${i} Prompt`]) {
@@ -101479,7 +101516,7 @@ function initJpgToNaiPngUI(settingsModal) {
   if (typeof window !== "undefined") {
     window.__chatu8ConvertToJpeg = convertImageToJpeg;
 window.__chatu8ExportPrepare = chPrepareExportMedia;
-window.__chatu8Build = "2026-12-16-compress1.2.5";
+window.__chatu8Build = "2026-12-16b-compress1.2.5";
 window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
