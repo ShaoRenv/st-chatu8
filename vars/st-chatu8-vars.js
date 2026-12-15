@@ -63,6 +63,8 @@ function isSegSep(ch) { return ch === "," || ch === ";" || ch === "，" || ch ==
 // 减号的各种写法：半角 - 、全角 － 、数学减号 − 、不换行连字符 ‑ 、小连字符 ﹣
 const MINUS_CHARS = "-\uFF0D\u2212\u2011\uFE63";
 function isMinusChar(ch) { return ch.length === 1 && MINUS_CHARS.indexOf(ch) >= 0; }
+// 负权重语法（-1.2::tag::）不是「减一项」指令（v1.3.3）
+const NEG_WEIGHT_RE = /^[-－−‑﹣]\s*\d*\.?\d+\s*::/;
 // 项以减号开头 = 减一项；返回 { minus, body }
 function splitMinus(s) {
   const str = String(s);
@@ -613,6 +615,44 @@ function renderCharacter(root, name, triggerText) {
 function evaluate(root, text, triggerText) {
   return evalText(root, [], text, makeCtx(triggerText));
 }
+
+// 生图提示词专用（v1.3.3）：只把 $路径$ 展开，其余文本（分号、空格、|centers、-tag）逐字保留。
+// 关键：提示词里的 -tag 是「从正面拿掉 + 加到负面/角色 UC」的指令，由 index.js 的
+// parsePromptStringWithCoordinates / chApplyMinusTagsToPrompt 在展开后迁移。
+// 旧实现走 evalText：只要提示词里有一个 $变量$，-abc 就会被当成「减一项」直接吞掉，
+// 下游根本看不到 -tag，于是角色 UC/负面永远拿不到 abc。
+// 这里 -tag 只用于从 $引用$ 的展开结果里过滤同名 tag，-tag 本身原样留在文本里交给下游。
+function renderPromptKeepTags(root, text, triggerText) {
+  const s = String(text == null ? "" : text);
+  if (s.indexOf("$") < 0) return s;
+  const c = makeCtx(triggerText);
+  const removals = [];
+  try {
+    const parts = splitSegments(s);
+    for (const p of parts) {
+      const q = p.trim();
+      if (q.length < 2 || !isMinusChar(q.charAt(0))) continue;
+      if (NEG_WEIGHT_RE.test(q)) continue;
+      const body = q.slice(1).trim();
+      if (!body || body.indexOf("$") >= 0 || /[;；]/.test(body)) continue;
+      removals.push(body.toLowerCase());
+    }
+  } catch (e) { }
+  return s.replace(/\$([^$]+)\$/g, function (match) {
+    let expanded;
+    try { expanded = expandRefs(root, [], match, c); } catch (e) { return match; }
+    if (expanded == null || expanded === match) return match;
+    expanded = String(expanded);
+    if (removals.length) {
+      try {
+        const pieces = expanded.split(",").map((x) => x.trim()).filter(Boolean)
+          .filter((x) => removals.indexOf(x.toLowerCase()) < 0);
+        expanded = pieces.join(", ");
+      } catch (e) { }
+    }
+    return expanded;
+  });
+}
 /* ---- store.js ---- */
 // st-chatu8 tag 存储：默认写【消息楼层变量】（酒馆助手 TavernHelper 的 message 域）
 // 可选 backend: "chat" 走聊天变量 chatMetadata.variables
@@ -1073,7 +1113,7 @@ function __stFindVarBox(obj, depth, path) {
 }
 
 window.stChatu8Vars = {
-  version: "1.3.2",
+  version: "1.3.3",
 
   // 生图 LLM 输出：摘掉 <变量更新> 块并写入该楼层，返回摘干净后的提示词
   // id 不给 = 写当前楼层（正在处理的那一楼）
@@ -1172,19 +1212,12 @@ window.stChatu8Vars = {
         return text;
       }
       if (from !== at) { try { console.warn("[ChatU8 vars] render: 楼层 " + at + " 无变量，改用楼层 " + from + " 的快照"); } catch (e1) { } }
-      // v1.3.1 关键修复：NAI4/4.5 的多角色提示词用「;」分段：
-      //   Scene Composition:...;Character 1 Prompt:...|centers:C3;Character 1 UC:...;
-      // 而 evaluate() 按逗号拆段再用「, 」拼回去，会把所有「;」抹成「, 」，
-      // 导致 parsePromptStringWithCoordinates 的正则（要求 ; 结尾）整段匹配失败 →
-      // 解析结果 {"Scene Composition": ""} → 用于生成的 Tag 为空 → 只剩固定提示词预设。
-      // 所以：文本里有「;」时，先把 ; 换成哨兵字符跑完求值，再换回来，保证结构逐字不变。
-      var SEP = "\u0001";
-      var src = String(text);
-      if (src.indexOf(";") >= 0) {
-        var out = evaluate(root, src.split(";").join(SEP), src.split(";").join(SEP));
-        return String(out).split(SEP).join(";");
-      }
-      return evaluate(root, text, text);
+      // v1.3.1：多角色提示词用「;」分段，求值不能把「;」抹成「, 」（会让解析结果
+      // 变成 {"Scene Composition": ""} → 用于生成的 Tag 为空 → 只剩固定提示词预设）。
+      // v1.3.3：生图提示词只展开 $路径$，不再整段重排——旧实现走 evalText，
+      // 只要提示词里有 $变量$，-abc 就会被当成「减一项」吞掉，-tag→负面/角色 UC 永远收不到；
+      // 同时整段重排还会改空格/|centers 格式。现在 -tag 原样留给下游迁移。
+      return renderPromptKeepTags(root, text, text);
     } catch (e) {
       console.warn("[ChatU8 vars] render failed", e);
       return text;
@@ -1639,7 +1672,7 @@ function __stDbgReadAll(sys) {
 
 // ---- 对外调试接口：window.stChatu8VarsDebug（只有控制台函数，不往页面里塞任何悬浮窗）----
 window.stChatu8VarsDebug = {
-  version: "1.3.2",
+  version: "1.3.3",
   info: function () { return __stDbgInfo(); },
   floor: function (id) { return __stDbgFloor(__stDbgSys(), undefined); },
   // 楼层模式：setMode 转调主模块；readLatest / commitLatest 转调同名方法
