@@ -4054,6 +4054,181 @@ async function chPrepareExportMedia(blob, options) {
     return { blob: blob, ext: extensionFromMimeType(blob.type), converted: false };
   }
 }
+
+// ==== 下载为 NovelAI 可读 PNG（带参数） ====
+// 模型 ID → NovelAI 官方 Source 元数据（Source = model_name + " " + model_hash）。
+// NovelAI 网页导入要求 Source 存在；缺失会让整张图被判成「读不到参数」。
+function chNaiModelMetaFor(model, effort) {
+  var id = String(model || "").toLowerCase();
+  if (id === "nai-diffusion-5-full-medium" || (id.indexOf("nai-diffusion-5-full") >= 0 && String(effort || "").toLowerCase() === "medium")) {
+    return { model_name: "NovelAI Diffusion V5", model_hash: "93F4BD30", source: "NovelAI Diffusion V5 93F4BD30" };
+  }
+  if (id.indexOf("nai-diffusion-5") >= 0) {
+    if (id.indexOf("curated") >= 0) return { model_name: "NovelAI Diffusion V5", model_hash: "DB276663", source: "NovelAI Diffusion V5 DB276663" };
+    return { model_name: "NovelAI Diffusion V5", model_hash: "81E2A1BD", source: "NovelAI Diffusion V5 81E2A1BD" };
+  }
+  if (id.indexOf("nai-diffusion-4-5") >= 0 || id.indexOf("nai-diffusion-4.5") >= 0) {
+    if (id.indexOf("curated") >= 0) return { model_name: "NovelAI Diffusion V4.5", model_hash: "C02D4F98", source: "NovelAI Diffusion V4.5 C02D4F98" };
+    return { model_name: "NovelAI Diffusion V4.5", model_hash: "4BDE2A90", source: "NovelAI Diffusion V4.5 4BDE2A90" };
+  }
+  if (id.indexOf("nai-diffusion-4") >= 0) {
+    if (id.indexOf("curated") >= 0) return { model_name: "NovelAI Diffusion V4", model_hash: "7ABFFA2A", source: "NovelAI Diffusion V4 7ABFFA2A" };
+    return { model_name: "NovelAI Diffusion V4", model_hash: "37442FCA", source: "NovelAI Diffusion V4 37442FCA" };
+  }
+  if (id.indexOf("nai-diffusion-3") >= 0) {
+    return { model_name: "Stable Diffusion XL", model_hash: "7BCCAA2C", source: "Stable Diffusion XL 7BCCAA2C" };
+  }
+  return { model_name: "NovelAI Diffusion V4.5", model_hash: "4BDE2A90", source: "NovelAI Diffusion V4.5 4BDE2A90", fallback: true };
+}
+// JSON 里非 ASCII 统一转 \uXXXX（与 NovelAI 官方 Comment 一样是纯 ASCII，可写 tEXt）。
+function chNaiAsciiJson(value) {
+  return JSON.stringify(value).replace(/[\u0080-\uffff]/g, function (ch) {
+    return "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
+  });
+}
+// 旧图没有 EXIF Comment 时，用缓存里保存的 genParams 合成一份 NovelAI Comment JSON。
+// 只补顶层 prompt/uc 与参数；角色图当时没存分角色 captions，无法恢复。
+function chBuildNaiCommentFromGenParams(genParams) {
+  var gp = genParams || {};
+  if (gp.backend && String(gp.backend).toLowerCase() !== "novelai") return null;
+  var prompt = String(gp.resolvedPrompt == null ? "" : gp.resolvedPrompt).trim();
+  if (!prompt) return null;
+  var uc = String(gp.negativePrompt == null ? "" : gp.negativePrompt).trim();
+  var mm = chNaiModelMetaFor(gp.model, gp.effort);
+  var numOr = function (v, d) { var n = Number(v); return isFinite(n) && n !== 0 ? n : d; };
+  var comment = {
+    prompt: prompt,
+    steps: numOr(gp.steps, 23),
+    height: numOr(gp.height, 1216),
+    width: numOr(gp.width, 832),
+    scale: Number(gp.cfgScale) || 5,
+    uncond_scale: 0,
+    cfg_rescale: 0,
+    seed: Number(gp.seed) || 0,
+    n_samples: 1,
+    noise_schedule: gp.scheduler || "karras",
+    legacy_v3_extend: false,
+    reference_information_extracted_multiple: [],
+    reference_strength_multiple: [],
+    v4_prompt: { caption: { base_caption: prompt, char_captions: [] }, use_coords: false, use_order: true, legacy_uc: false },
+    v4_negative_prompt: { caption: { base_caption: uc, char_captions: [] }, use_coords: false, use_order: false, legacy_uc: false },
+    sampler: gp.sampler || "k_euler_ancestral",
+    controlnet_strength: 1,
+    dynamic_thresholding: false,
+    sm: false,
+    sm_dyn: false,
+    skip_cfg_above_sigma: null,
+    version: 1,
+    request_type: "PromptGenerateRequest",
+    model_name: mm.model_name,
+    model_hash: mm.model_hash,
+    uc: uc
+  };
+  return { comment: comment, commentText: chNaiAsciiJson(comment), modelMeta: mm, prompt: prompt, uc: uc };
+}
+function chNaiPngTextEntriesForComment(commentInfo) {
+  var cm = commentInfo.comment || {};
+  var prompt = String(cm.prompt || (cm.v4_prompt && cm.v4_prompt.caption && cm.v4_prompt.caption.base_caption) || "");
+  var entries = [{ keyword: "Title", text: "AI generated image" }];
+  if (prompt) entries.push({ keyword: "Description", text: prompt });
+  entries.push({ keyword: "Software", text: "NovelAI" });
+  entries.push({ keyword: "Source", text: commentInfo.modelMeta.source });
+  entries.push({ keyword: "Comment", text: commentInfo.commentText });
+  return entries;
+}
+async function chNaiPngEncodeImageToPngBytes(u8, mime) {
+  var bitmap = await createImageBitmap(new Blob([u8], { type: mime || "application/octet-stream" }));
+  try {
+    var canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    var ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    var pngBlob = await new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+    if (!pngBlob) throw new Error("PNG 编码失败");
+    return new Uint8Array(await pngBlob.arrayBuffer());
+  } finally {
+    if (bitmap.close) bitmap.close();
+  }
+}
+async function chNaiPngBuildFromBytes(buf, genParams) {
+  var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  var fmt = chJpgSniffFormat(u8);
+  if (fmt === "png") {
+    var pngTexts = {};
+    try { pngTexts = chJpgReadPngTextChunks(u8); } catch (ePng) {}
+    if (pngTexts && pngTexts.Comment) {
+      var picked = chJpgPickCommentFromCandidates([pngTexts.Comment, pngTexts.Description, pngTexts.Title, pngTexts.Source]);
+      if (picked && picked.parsed) {
+        try {
+          var pass = await chJpgToNaiPngConvert(u8, "download");
+          if (pass && pass.meta && pass.meta.hasComment && pass.bytes) {
+            return { bytes: pass.bytes, hasComment: true, metadataSource: "png-text", width: pass.meta.width, height: pass.meta.height };
+          }
+        } catch (ePass) {}
+      }
+    }
+    var ci = chBuildNaiCommentFromGenParams(genParams);
+    if (ci) {
+      var sizeInfo = chJpgPngSize(u8);
+      return {
+        bytes: chJpgRebuildPngWithTexts(u8, chJpgOrderTextEntries(chNaiPngTextEntriesForComment(ci))),
+        hasComment: true,
+        metadataSource: "cache-genparams",
+        width: sizeInfo.width,
+        height: sizeInfo.height
+      };
+    }
+    return { bytes: u8, hasComment: false, metadataSource: "none" };
+  }
+  if (fmt === "jpeg") {
+    try {
+      var conv = await chJpgToNaiPngConvert(u8, "download");
+      if (conv && conv.meta && conv.meta.hasComment && conv.bytes) {
+        return { bytes: conv.bytes, hasComment: true, metadataSource: conv.meta.metadataSource || "exif-usercomment", width: conv.meta.width, height: conv.meta.height };
+      }
+    } catch (eConv) {
+      console.warn("[st-chatu8] 下载 PNG：EXIF 转换失败，改走 genParams 兜底:", eConv);
+    }
+  }
+  // WebP / GIF / 无 EXIF 的 JPEG：解码成 PNG 像素，再附参数（有 genParams 才有）
+  var mime = detectMimeFromBuffer(u8, false);
+  var pngBytes;
+  try {
+    pngBytes = await chNaiPngEncodeImageToPngBytes(u8, mime);
+  } catch (eDecode) {
+    if (fmt !== "png") throw eDecode;
+    pngBytes = u8;
+  }
+  var ci2 = chBuildNaiCommentFromGenParams(genParams);
+  if (ci2) {
+    var pngSize = chJpgPngSize(pngBytes);
+    return {
+      bytes: chJpgRebuildPngWithTexts(pngBytes, chJpgOrderTextEntries(chNaiPngTextEntriesForComment(ci2))),
+      hasComment: true,
+      metadataSource: "cache-genparams",
+      width: pngSize.width,
+      height: pngSize.height
+    };
+  }
+  return { bytes: pngBytes, hasComment: false, metadataSource: "none" };
+}
+async function chPreparePngDownload(blob, options) {
+  var opt = options || {};
+  if (!blob) throw new Error("无法加载图片数据");
+  if (opt.isVideo) return { blob: blob, ext: "mp4", hasComment: false, metadataSource: "video" };
+  var u8 = new Uint8Array(await blob.arrayBuffer());
+  var built = await chNaiPngBuildFromBytes(u8, opt.genParams || null);
+  return {
+    blob: new Blob([built.bytes], { type: "image/png" }),
+    bytes: built.bytes,
+    ext: "png",
+    hasComment: !!built.hasComment,
+    metadataSource: built.metadataSource || "none",
+    width: built.width || 0,
+    height: built.height || 0
+  };
+}
 function extensionFromMimeType(mimeType, isVideo = false) {
   const mime = String(mimeType || "").toLowerCase();
   if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
@@ -58393,6 +58568,33 @@ function showImagePreview(img, button, autoFullscreen = false) {
       console.error("Error during download:", error);
     }
   };
+  const downloadPngButton = doc.createElement("button");
+  downloadPngButton.innerHTML = '<i class="fa-solid fa-file-image"></i><span>\u4E0B\u8F7D PNG</span>';
+  downloadPngButton.className = "st-chatu8-preview-action-button";
+  downloadPngButton.title = "\u4E0B\u8F7D\u4E3A NovelAI \u53EF\u8BFB\u7684 PNG\uFF08\u5E26\u751F\u6210\u53C2\u6570\uFF1B\u65E0\u53C2\u6570\u65F6\u4E5F\u4F1A\u8F6C\u6210 PNG\uFF09";
+  downloadPngButton.onclick = async () => {
+    try {
+      const mediaInfo = mediaInfos[currentIndex] || {};
+      if (mediaInfo.isVideo) {
+        toastr.info("\u89C6\u9891\u4E0D\u652F\u6301\u8F6C PNG\uFF0C\u8BF7\u7528\u300C\u4E0B\u8F7D\u5F53\u524D\u5A92\u4F53\u300D");
+        return;
+      }
+      toastr.info("\u6B63\u5728\u51C6\u5907 PNG...");
+      const blob = await getItemBlob(currentTag, currentIndex);
+      if (!blob) {
+        toastr.error("\u65E0\u6CD5\u52A0\u8F7D\u56FE\u7247\u6570\u636E\u8FDB\u884C\u4E0B\u8F7D\u3002");
+        return;
+      }
+      const prepared = await chPreparePngDownload(blob, { genParams: mediaInfo.genParams || null });
+      const filename = `${currentTag.replace(/[^a-z0-9]/gi, "_").substring(0, 50)}-${currentIndex}.png`;
+      await downloadBlob(prepared.blob, filename);
+      if (prepared.hasComment) toastr.success("\u5DF2\u4E0B\u8F7D\u5E26 NovelAI \u53C2\u6570\u7684 PNG\uFF1A" + filename);
+      else toastr.info("\u5DF2\u4E0B\u8F7D PNG\uFF08\u8FD9\u5F20\u56FE\u6CA1\u6709\u53EF\u7528\u751F\u6210\u53C2\u6570\uFF09");
+    } catch (error) {
+      toastr.error("\u4E0B\u8F7D PNG \u5931\u8D25\u3002");
+      console.error("Error during PNG download:", error);
+    }
+  };
   const paramsPanel = createParamsPanel(doc);
   const paramsButton = doc.createElement("button");
   paramsButton.innerHTML = '<i class="fa-solid fa-circle-info"></i><span>\u67E5\u770B\u751F\u6210\u53C2\u6570</span>';
@@ -58411,6 +58613,7 @@ function showImagePreview(img, button, autoFullscreen = false) {
   actionContainer.appendChild(landscapeButton);
   actionContainer.appendChild(fullscreenButton);
   actionContainer.appendChild(downloadButton);
+  actionContainer.appendChild(downloadPngButton);
   actionContainer.appendChild(paramsButton);
   actionContainer.appendChild(deleteButton);
   dialog.appendChild(closeButton);
@@ -97595,6 +97798,54 @@ function showCacheImagePreview(initialUUID) {
       alert("\u65E0\u6CD5\u52A0\u8F7D\u5A92\u4F53\u6570\u636E\u8FDB\u884C\u4E0B\u8F7D\u3002");
     }
   };
+  const downloadPngButton = doc.createElement("button");
+  downloadPngButton.textContent = "\u4E0B\u8F7D PNG";
+  downloadPngButton.className = "st-chatu8-preview-action-button";
+  downloadPngButton.title = "\u4E0B\u8F7D\u4E3A NovelAI \u53EF\u8BFB\u7684 PNG\uFF08\u5E26\u751F\u6210\u53C2\u6570\uFF09";
+  downloadPngButton.onclick = async () => {
+    const info = allCachedImages[currentIndex] || {};
+    const isVideo = largeMedia?.dataset.isVideo === "true" || !!info.isVideo;
+    if (isVideo) {
+      alert("\u89C6\u9891\u4E0D\u652F\u6301\u8F6C PNG\uFF0C\u8BF7\u7528\u300C\u4E0B\u8F7D\u5F53\u524D\u5A92\u4F53\u300D");
+      return;
+    }
+    const uuid = largeMedia?.dataset.uuid || info.uuid;
+    const source = largeMedia?.dataset.source;
+    const path = largeMedia?.dataset.path;
+    let blob;
+    if (source === "server" && path) {
+      try {
+        const response = await fetch(path);
+        if (response.ok) blob = await response.blob();
+      } catch (error) {
+        console.error("Failed to fetch media from server:", error);
+      }
+    } else {
+      blob = await getImageBlobByUUID(uuid);
+    }
+    if (!blob) {
+      alert("\u65E0\u6CD5\u52A0\u8F7D\u5A92\u4F53\u6570\u636E\u8FDB\u884C\u4E0B\u8F7D\u3002");
+      return;
+    }
+    try {
+      const prepared = await chPreparePngDownload(blob, { genParams: info.genParams || null });
+      const url = URL.createObjectURL(prepared.blob);
+      const link = doc.createElement("a");
+      link.href = url;
+      link.download = (uuid || "image") + ".png";
+      doc.body.appendChild(link);
+      link.click();
+      doc.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      if (typeof toastr !== "undefined") {
+        if (prepared.hasComment) toastr.success("\u5DF2\u4E0B\u8F7D\u5E26 NovelAI \u53C2\u6570\u7684 PNG");
+        else toastr.info("\u5DF2\u4E0B\u8F7D PNG\uFF08\u8FD9\u5F20\u56FE\u6CA1\u6709\u53EF\u7528\u751F\u6210\u53C2\u6570\uFF09");
+      }
+    } catch (error) {
+      console.error("Error during PNG download:", error);
+      alert("\u4E0B\u8F7D PNG \u5931\u8D25\u3002");
+    }
+  };
   const paramsPanel = createParamsPanel(doc);
   function renderCurrentParams() {
     if (!paramsPanel.isVisible()) return;
@@ -97614,6 +97865,7 @@ function showCacheImagePreview(initialUUID) {
   deleteButton.textContent = "\u5220\u9664\u5F53\u524D\u5A92\u4F53";
   deleteButton.className = "st-chatu8-preview-action-button danger";
   actionContainer.appendChild(downloadButton);
+  actionContainer.appendChild(downloadPngButton);
   actionContainer.appendChild(paramsButton);
   actionContainer.appendChild(deleteButton);
   dialog.appendChild(closeButton);
@@ -101516,7 +101768,9 @@ function initJpgToNaiPngUI(settingsModal) {
   if (typeof window !== "undefined") {
     window.__chatu8ConvertToJpeg = convertImageToJpeg;
 window.__chatu8ExportPrepare = chPrepareExportMedia;
-window.__chatu8Build = "2026-12-16c-vars1.3.3";
+window.__chatu8ShowImagePreview = showImagePreview;
+window.__chatu8PngDownload = { prepare: chPreparePngDownload, buildFromBytes: chNaiPngBuildFromBytes, commentFromGenParams: chBuildNaiCommentFromGenParams, modelMeta: chNaiModelMetaFor };
+window.__chatu8Build = "2026-12-16d-png-download";
 window.__chatu8JpgToNaiPng = {
       convert: chJpgToNaiPngConvert,
       extract: chJpgExtractJpegMetadata,
